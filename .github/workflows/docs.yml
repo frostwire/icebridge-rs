@@ -1,0 +1,21 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rustdoc:
+    name: rustdoc and doc tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
+      - run: cargo test --doc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustdoc
+          path: target/doc

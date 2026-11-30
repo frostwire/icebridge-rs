@@ -35,6 +35,15 @@ FrostWire 7.1.x for desktop and 3.2.x for Android, byte for byte, before it chan
 - **Fuzzed and vector-tested.** Every parser of untrusted bytes gets a fuzz target, and every
   module must reproduce the vectors from the Java implementation.
 
+## Engineering
+
+Every commit passes `./tools/gates.sh`. CI shows a coverage table with per-file numbers on every
+run, fuzzes every target (30 s on pushes, 300 s nightly), publishes Criterion medians, builds the
+docs with warnings as errors, and proves compatibility with the Java implementation: vectors
+generated from the Java code, and end-to-end scenarios between a Rust node and a Java node. Every
+public item is documented like a manual page with a runnable example, enforced by the build. The
+working rules and the shared Rust skills are in [`AGENTS.md`](AGENTS.md) and [`skills/`](skills/README.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

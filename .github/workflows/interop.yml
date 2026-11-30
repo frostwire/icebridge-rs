@@ -1,0 +1,64 @@
+name: Interop with the Java implementation
+
+# Proves compatibility: the vectors in spec/vectors must equal what the Java code produces today,
+# and a Rust node must talk to a Java node in both directions. The Java side is checked out at the
+# ref below; bump it deliberately when FrostWire's protocol changes.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '11 8 * * *'
+  workflow_dispatch:
+
+env:
+  FROSTWIRE_REF: master
+
+jobs:
+  vectors-in-sync:
+    name: vectors equal the Java output
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: frostwire/frostwire
+          ref: ${{ env.FROSTWIRE_REF }}
+          path: frostwire
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Regenerate the vectors from the Java code and compare
+        run: |
+          if [ ! -x tools/interop/regenerate_vectors.sh ]; then
+            echo "Vector generator not wired yet." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          tools/interop/regenerate_vectors.sh frostwire /tmp/vectors
+          diff -ru spec/vectors /tmp/vectors
+
+  end-to-end:
+    name: Rust node and Java node talk to each other
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: frostwire/frostwire
+          ref: ${{ env.FROSTWIRE_REF }}
+          path: frostwire
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Interop scenarios
+        run: |
+          if [ ! -x tools/interop/run.sh ]; then
+            echo "No interop scenarios yet: they arrive with the session state machine." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          tools/interop/run.sh frostwire | tee -a "$GITHUB_STEP_SUMMARY"

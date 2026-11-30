@@ -1,7 +1,8 @@
 # Roadmap
 
-Each step ends when the module reproduces the Java test vectors (`spec/vectors`) byte for byte and
-its fuzz target has run clean.
+Each step ends when the module reproduces the Java test vectors (`spec/vectors`) byte for byte, its
+fuzz target has run clean, every public item has a documented example, and the CI pipelines
+(coverage floor, benchmarks, interop) are green.
 
 1. **Vectors and spec audit.** Generate test vectors from the Java implementation; verify the
    white paper against the code and fix the paper (done in the FrostWire repository).

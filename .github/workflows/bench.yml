@@ -1,0 +1,38 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'benches/**', 'Cargo.toml']
+  pull_request:
+    paths: ['src/**', 'benches/**', 'Cargo.toml']
+  schedule:
+    - cron: '41 7 * * 1'   # weekly, Monday 07:41 UTC
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  criterion:
+    name: Criterion
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the benchmarks
+        run: |
+          if [ ! -d benches ]; then
+            echo "No benchmarks yet: the first codec adds them." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cargo bench 2>&1 | tee bench.txt
+          python3 tools/bench_summary.py target/criterion >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: criterion-report
+          path: |
+            target/criterion
+            bench.txt

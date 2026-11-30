@@ -9,5 +9,3 @@
 //! and the current time and it returns datagrams to send, so the same core runs under any
 //! runtime, on a phone through JNI, and inside tests. Nothing is implemented yet: see
 //! `docs/ROADMAP.md`.
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]

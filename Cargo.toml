@@ -13,6 +13,22 @@ publish = false
 name = "icebridge"
 path = "src/lib.rs"
 
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+missing_crate_level_docs = "deny"
+
+[lints.clippy]
+# Every item reads like a manual page: documented, with its errors and panics spelled out.
+missing_docs_in_private_items = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+missing_safety_doc = "warn"
+
 [dependencies]
 
 [profile.release]

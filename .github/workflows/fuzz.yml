@@ -1,0 +1,70 @@
+name: Fuzz
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 6 * * *'   # nightly, 06:23 UTC
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds per target'
+        default: '300'
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  fuzz:
+    name: fuzz every target
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Restore corpus
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz (30 s per target on pushes, 300 s nightly or as asked)
+        run: |
+          if [ ! -f fuzz/Cargo.toml ]; then
+            echo "No fuzz workspace yet: it arrives with the first decoder." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          SECS=30
+          if [ "${{ github.event_name }}" = "schedule" ]; then SECS=300; fi
+          if [ -n "${{ github.event.inputs.seconds }}" ]; then SECS=${{ github.event.inputs.seconds }}; fi
+          {
+            echo "### Fuzzing (${SECS} s per target)"
+            echo
+            echo "| Target | Result |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          FAILED=0
+          for t in $(cargo fuzz list); do
+            if cargo fuzz run "$t" -- -max_total_time="$SECS" -timeout=30 -rss_limit_mb=2048 > "fuzz-$t.log" 2>&1; then
+              echo "| \`$t\` | clean |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| \`$t\` | **CRASH, see artifacts** |" >> "$GITHUB_STEP_SUMMARY"
+              FAILED=1
+            fi
+          done
+          exit $FAILED
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crashes
+          path: |
+            fuzz/artifacts
+            fuzz-*.log
