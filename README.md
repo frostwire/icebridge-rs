@@ -16,9 +16,11 @@ MentisNet.
 
 ## The specification
 
-The protocol is documented in the
-[IceBridge white paper](https://github.com/frostwire/frostwire/tree/master/docs/whitepaper) in the
-FrostWire repository, and pinned by test vectors generated from the Java implementation (see
+The protocol is documented in the **IceBridge white paper**, in the FrostWire repository:
+[PDF](https://github.com/frostwire/frostwire/blob/master/docs/whitepaper/icebridge-whitepaper.pdf) ·
+[Markdown](https://github.com/frostwire/frostwire/blob/master/docs/whitepaper/icebridge-whitepaper.md) ·
+[LaTeX source](https://github.com/frostwire/frostwire/blob/master/docs/whitepaper/icebridge-whitepaper.tex). It was checked claim by claim against the Java code
+on 2026-11-30. It is pinned by test vectors generated from the Java implementation (see
 [`spec/`](spec/README.md)). The Java code is the authority. This port must interoperate with
 FrostWire 7.1.x for desktop and 3.2.x for Android, byte for byte, before it changes anything.
 
