@@ -1,0 +1,20 @@
+[package]
+name = "icebridge"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.85"
+description = "IceBridge in Rust: an authenticated peer-to-peer service mesh over UDP with rendezvous on the BitTorrent DHT"
+license = "MIT"
+repository = "https://github.com/frostwire/icebridge-rs"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "icebridge"
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"

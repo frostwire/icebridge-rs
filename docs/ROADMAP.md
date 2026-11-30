@@ -1,0 +1,23 @@
+# Roadmap
+
+Each step ends when the module reproduces the Java test vectors (`spec/vectors`) byte for byte and
+its fuzz target has run clean.
+
+1. **Vectors and spec audit.** Generate test vectors from the Java implementation; verify the
+   white paper against the code and fix the paper (done in the FrostWire repository).
+2. **Codecs.** rUDP packet header and types, handshake payloads, fragment and relay frames, the
+   IBP1 envelope, canonical bencode, identity records.
+3. **Authentication.** Ed25519 identity from a seed, BIP39 seed phrase, handshake signatures,
+   per-packet protection with the transcript hash.
+4. **Session state machine (sans-IO).** Handshake, in-order reliability with the 32-packet window
+   and the retransmission schedule, fragmentation and reassembly, path challenges, admission
+   control, simultaneous open.
+5. **Mesh.** Relay frames and flooding, topology and peer registry, application services on the
+   IBP1 protocol IDs.
+6. **Discovery.** BEP 44 identity records and BEP 5 topics over
+   [`cloudllm-dht`](https://github.com/CloudLLM-ai/cloudllm-dht), host cache, LAN beacon.
+7. **Interop.** A Rust node and a Java node exchanging searches in both directions.
+8. **Bindings.** JNI for FrostWire for Android; a daemon for MentisChat and MentisNet.
+
+Open decisions: the encrypted transport for a future rUDP v3 (QUIC or a Noise-style handshake on
+the existing X25519 keys), and the crate home for MentisNet's identity layer.
