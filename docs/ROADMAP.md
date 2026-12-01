@@ -4,8 +4,10 @@ Each step ends when the module reproduces the Java test vectors (`spec/vectors`)
 fuzz target has run clean, every public item has a documented example, and the CI pipelines
 (coverage floor, benchmarks, interop) are green.
 
-1. **Vectors and spec audit.** Generate test vectors from the Java implementation; verify the
-   white paper against the code and fix the paper (done in the FrostWire repository).
+1. **Vectors and spec audit.** *Done for the codecs:* vectors for the packet header, relay frame,
+   IBP1 envelope, NODE_META and fragment reassembly are in `spec/vectors`, generated and guarded by
+   a Java test; the white paper was verified against the code and fixed. *Still to come:*
+   handshake, protection and identity-record vectors (they need deterministic keys).
 2. **Codecs.** rUDP packet header and types, handshake payloads, fragment and relay frames, the
    IBP1 envelope, canonical bencode, identity records.
 3. **Authentication.** Ed25519 identity from a seed, BIP39 seed phrase, handshake signatures,
