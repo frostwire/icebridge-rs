@@ -33,3 +33,10 @@ path = "fuzz_targets/wire_fragment.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "auth_handshake"
+path = "fuzz_targets/auth_handshake.rs"
+test = false
+doc = false
+bench = false
