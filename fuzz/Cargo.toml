@@ -40,3 +40,10 @@ path = "fuzz_targets/auth_handshake.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "node_datagram"
+path = "fuzz_targets/node_datagram.rs"
+test = false
+doc = false
+bench = false
