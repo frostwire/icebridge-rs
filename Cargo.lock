@@ -276,7 +276,8 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 [[package]]
 name = "frostwire-dht"
 version = "0.1.0"
-source = "git+https://github.com/frostwire/frostwire-dht#45a9c9f63bb285faa0834110b1058bd2dc4b9f85"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29372404312530385fd4bb0d30c1b64c48e2f7d8ac30ff1de7c85da806996d58"
 dependencies = [
  "crc32c",
  "curve25519-dalek",
@@ -338,7 +339,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
-name = "icebridge"
+name = "icebridge-rs"
 version = "0.0.1"
 dependencies = [
  "criterion",
@@ -361,7 +362,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -782,7 +783,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

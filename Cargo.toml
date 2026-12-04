@@ -1,13 +1,18 @@
 [package]
-name = "icebridge"
+name = "icebridge-rs"
 version = "0.0.1"
 edition = "2021"
 rust-version = "1.85"
-description = "IceBridge in Rust: an authenticated peer-to-peer service mesh over UDP with rendezvous on the BitTorrent DHT"
+description = "IceBridge in Rust: an authenticated peer-to-peer service mesh over UDP (rUDP v2) with search, catalog and metadata protocols and rendezvous on the BitTorrent DHT; interoperates with FrostWire's Java IceBridge"
 license = "MIT"
 repository = "https://github.com/frostwire/icebridge-rs"
+documentation = "https://docs.rs/icebridge-rs"
 readme = "README.md"
-publish = false
+keywords = ["p2p", "udp", "bittorrent", "dht", "frostwire"]
+categories = ["network-programming", "cryptography"]
+# What a published crate needs to build and run its tests (the vectors and seed fixtures live in
+# spec/ and tests/); the fuzz workspace, shared skills and CI tooling stay in the repository.
+exclude = ["/fuzz", "/skills", "/AGENTS.md", "/tools", "/target", "/.github", "/tests/tools", "/benches/baseline.json"]
 
 [lib]
 name = "icebridge"
@@ -39,7 +44,7 @@ sha2 = "0.10"
 
 # Rendezvous on the BitTorrent DHT (feature `dht`): the sans-IO Mainline DHT of frostwire-dht with its tokio
 # driver. Off by default; the node itself needs neither tokio nor the DHT.
-frostwire-dht = { git = "https://github.com/frostwire/frostwire-dht", features = ["tokio-driver"], optional = true }
+frostwire-dht = { version = "0.1", features = ["tokio-driver"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time"], optional = true }
 
 [features]

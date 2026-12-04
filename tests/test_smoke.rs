@@ -2,5 +2,5 @@
 
 #[test]
 fn test_the_crate_links() {
-    assert_eq!(env!("CARGO_PKG_NAME"), "icebridge");
+    assert_eq!(env!("CARGO_PKG_NAME"), "icebridge-rs");
 }

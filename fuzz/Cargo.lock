@@ -202,7 +202,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "icebridge"
+name = "icebridge-fuzz"
+version = "0.0.0"
+dependencies = [
+ "icebridge-rs",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "icebridge-rs"
 version = "0.0.1"
 dependencies = [
  "curve25519-dalek",
@@ -211,14 +219,6 @@ dependencies = [
  "sha1",
  "sha2",
  "socket2",
-]
-
-[[package]]
-name = "icebridge-fuzz"
-version = "0.0.0"
-dependencies = [
- "icebridge",
- "libfuzzer-sys",
 ]
 
 [[package]]

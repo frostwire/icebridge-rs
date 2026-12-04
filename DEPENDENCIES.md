@@ -27,7 +27,7 @@ lands. No async runtime, no `clap`, no `thiserror`/`anyhow` in the core.
 
 | Crate | Feature | Why | Cost |
 |---|---|---|---|
-| `frostwire-dht` (git, `github.com/frostwire/frostwire-dht`, with its `tokio-driver`) | `dht` | The Mainline DHT (BEP 5 announce and lookup, BEP 44 mutable items) for rendezvous and identity records, ported from libtorrent and maintained by the same team. Used as a git dependency until it is published. | Pulls `tokio`, `thiserror`, `crc32c`, `curve25519-dalek`; only when the feature is on |
+| `frostwire-dht` 0.1 (crates.io, with its `tokio-driver`) | `dht` | The Mainline DHT (BEP 5 announce and lookup, BEP 44 mutable items) for rendezvous and identity records, ported from libtorrent and maintained by the same team. Published on crates.io; no git or path dependency remains. | Pulls `tokio`, `thiserror`, `crc32c`, `curve25519-dalek`; only when the feature is on |
 | `tokio` 1 (`rt`, `rt-multi-thread`, `time`) | `dht` | The DHT driver is async; `dht::Rendezvous` owns a runtime so the rest of the crate stays synchronous | Only when the feature is on |
 
 The library without features links no async runtime. Add `--features dht` to build the
