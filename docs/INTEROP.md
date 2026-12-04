@@ -26,7 +26,12 @@ on every push and nightly:
 | Key rotation (a peer restarting with a new connection id) | covered in Rust simulation only, not yet against Java |
 | Hostile packets and the fuzz corpus replayed against the Java node | not done |
 | Burst of 30 under heavy reordering | Java to Java collapses (15 to 19 of 30 delivered in 25 s at 50 % delayed); a Rust receiver delivers all 30 in under 0.3 s because it buffers ahead of a gap; a Java receiver still limits what Rust sends it (numbers in `docs/PERFORMANCE.md`) |
-| Search, catalog, torrent metadata, index digest, karma messages (the application protocols above IBP1) | not implemented: the Rust node carries IBP1 payloads opaquely |
+| A Java client searches a Rust node (signed request, 14 rows in 3 signed chunks, an empty answer for a miss), verified by Java's own `SearchResponseVerifier` | passes |
+| A Java `CatalogBrowser` browses a Rust node's catalog (12 rows, paged and signed) | passes |
+| A Java `MeshTorrentMetadataFetcher` fetches a multi-chunk `.torrent` from a Rust node and Java accepts the info hash; a missing torrent is refused with a signed `NOT_FOUND` | passes |
+| A Rust client searches, browses and fetches from a Java node (`IncomingSearchRequestHandler`, `RelaySearchService`) | passes |
+| Index digest, cluster digest and `NODE_META` announcements: codecs and bits | vectors only (Java directory not driven live) |
+| Karma | not an IBP1 protocol: it travels on the DHT and Bitcoin header anchors (see ROADMAP) |
 | DHT rendezvous (BEP 5, BEP 44), host cache, LAN beacon, control HTTP surface | not implemented |
 | Android (JNI) and desktop in-process use | not implemented |
 
@@ -38,6 +43,19 @@ on every push and nightly:
   just a value at or above 2^31 and is rejected like any index at or above the fragment total.
 * Java never sends a HELLO_ACK for a second HELLO from a different address, only for a repeat from
   the address that opened the session; the Rust node does the same.
+* Application messages are IBP1 envelopes inside rUDP DATA payloads. The Rust `Service` unwraps and
+  wraps them itself; answers go to the requester's key through the registry, as in Java, so a
+  loopback peer that opened the session must still be registered (loopback endpoints are not
+  learned from sessions, public ones are).
+* The JSON codecs read every number as a double, as Gson does for untyped maps. Where Java's
+  decoder is lenient on purpose (a row's `s` and `fc` are truncated from doubles, `pc` may be a
+  string or a number, a nonce may carry base64 padding) the Rust decoder is lenient in the same
+  way, and the vectors pin each case. Where it differs: JSON strings with lone surrogates are
+  refused, a catalog `ih`/`n` must be a string (Java also takes a one-element array), and
+  `CatalogManifestPages.catalogName` cuts at a character boundary instead of possibly splitting a
+  surrogate pair.
+* A `.torrent` fetch re-stamps chunks of a re-request to the first nonce before assembling, as
+  `MeshTorrentMetadataFetcher` does.
 * The relay's global admission limit (2000 packets per second) is configurable in Rust and kept at
   Java's value by default.
 

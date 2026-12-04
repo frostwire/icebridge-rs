@@ -92,6 +92,25 @@ impl<K: Hash + Eq> RateLimiter<K> {
     /// assert!(!l.try_acquire("b", 0)); // table of one bucket is full
     /// ```
     pub fn try_acquire(&mut self, key: K, now_ms: u64) -> bool {
+        self.try_acquire_n(key, 1, now_ms)
+    }
+
+    /// Consume `tokens` for `key` at time `now_ms` (bytes, for a byte budget); false when rate
+    /// limited, when the table is full, or when `tokens` is zero or more than the capacity.
+    ///
+    /// ```
+    /// use icebridge::limiter::RateLimiter;
+    /// let mut l = RateLimiter::new(100.0, 10.0, 8, 1000);
+    /// assert!(l.try_acquire_n("a", 60, 0));
+    /// assert!(!l.try_acquire_n("a", 60, 0)); // 40 left
+    /// assert!(l.try_acquire_n("a", 60, 2_000)); // refilled by 20
+    /// assert!(!l.try_acquire_n("a", 0, 0) && !l.try_acquire_n("a", 101, 0));
+    /// ```
+    pub fn try_acquire_n(&mut self, key: K, tokens: u32, now_ms: u64) -> bool {
+        if tokens == 0 || f64::from(tokens) > self.capacity {
+            self.rejected += 1;
+            return false;
+        }
         if now_ms >= self.next_cleanup_ms {
             self.evict_idle(now_ms, self.idle_ms);
             self.next_cleanup_ms = now_ms.saturating_add(self.idle_ms.min(60_000));
@@ -114,9 +133,10 @@ impl<K: Hash + Eq> RateLimiter<K> {
         let elapsed_sec = now_ms.saturating_sub(bucket.last_seen_ms) as f64 / 1000.0;
         bucket.last_seen_ms = now_ms.max(bucket.last_seen_ms);
         bucket.tokens = (bucket.tokens + elapsed_sec * refill).min(capacity);
-        let ok = bucket.tokens >= 1.0;
+        let cost = f64::from(tokens);
+        let ok = bucket.tokens >= cost;
         if ok {
-            bucket.tokens -= 1.0;
+            bucket.tokens -= cost;
             self.allowed += 1;
         } else {
             self.rejected += 1;

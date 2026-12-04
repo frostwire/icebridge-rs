@@ -16,8 +16,12 @@ fuzz target has run clean, every public item has a documented example, and the C
 4. **Session state machine (sans-IO) (done).** Handshake, in-order reliability with the 32-packet window
    and the retransmission schedule, fragmentation and reassembly, path challenges, admission
    control, simultaneous open.
-5. **Mesh.** Relay frames and flooding, topology and peer registry, application services on the
-   IBP1 protocol IDs.
+5. **Mesh and application protocols (done except karma).** Relay frames and flooding, topology and
+   peer registry; search, catalog browse, torrent metadata, index and cluster digests and
+   `NODE_META` on the IBP1 protocol ids, with Java-generated vectors (`spec/vectors/app_*.json`) and
+   a service (`app::service`) that serves and issues them, interoperating with Java in both
+   directions. Karma is not an IBP1 protocol (DHT and Bitcoin header anchored) and comes with the
+   DHT work.
 6. **Discovery.** BEP 44 identity records and BEP 5 topics over
    [`cloudllm-dht`](https://github.com/CloudLLM-ai/cloudllm-dht), host cache, LAN beacon.
 7. **Interop (transport done, see docs/INTEROP.md).** A Rust node and a Java node exchanging searches in both directions.

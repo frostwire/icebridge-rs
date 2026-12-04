@@ -59,6 +59,27 @@ pub trait App: Send + 'static {
     fn deliver_local(&mut self, _target: &[u8; 32], _source: &[u8; 32], _payload: &[u8]) -> bool {
         false
     }
+
+    /// Messages the application wants sent, taken after every burst of datagrams, every command
+    /// and every timer. The default has none. The driver sends each with [`Node::deliver`].
+    ///
+    /// ```
+    /// use icebridge::runtime::App;
+    /// struct Replies(Vec<([u8; 32], Vec<u8>)>);
+    /// impl App for Replies {
+    ///     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
+    ///         self.0.push((*source, payload.to_vec())); // echo
+    ///         true
+    ///     }
+    ///     fn take_outbound(&mut self) -> Vec<([u8; 32], Vec<u8>)> { std::mem::take(&mut self.0) }
+    /// }
+    /// let mut app = Replies(vec![]);
+    /// app.on_message(&[1; 32], b"hi");
+    /// assert_eq!(app.take_outbound(), vec![([1; 32], b"hi".to_vec())]);
+    /// ```
+    fn take_outbound(&mut self) -> Vec<([u8; 32], Vec<u8>)> {
+        Vec::new()
+    }
 }
 
 /// Most datagrams handled as one burst (and signature batch).
@@ -74,6 +95,8 @@ enum Command {
     Register(PeerRecord, Sender<bool>),
     /// Read counters.
     Stats(Sender<(Metrics, usize)>),
+    /// Collect and send what the application has queued.
+    Poll(Sender<()>),
     /// Stop.
     Shutdown,
 }
@@ -204,6 +227,21 @@ impl Handle {
     #[must_use]
     pub fn register(&self, record: PeerRecord) -> bool {
         self.call(|r| Command::Register(record, r)).unwrap_or(false)
+    }
+
+    /// Make the driver collect and send what the application has queued, and wait until it did.
+    /// Needed after the application is changed from outside the driver thread (for example a new
+    /// search queued on a shared service).
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// h.poll(); // nothing queued: returns at once
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn poll(&self) {
+        let _ = self.call(Command::Poll);
     }
 
     /// The node's counters and the number of packets still awaiting acknowledgement.
@@ -386,6 +424,7 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
             }
             node.on_datagrams(&mut host, &burst[..count]);
             node.flush_acks(&mut host);
+            drain_app(&mut node, &mut host);
         }
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
@@ -402,6 +441,10 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
                 Command::Stats(reply) => {
                     let _ = reply.send((node.metrics(), node.pending_packets()));
                 }
+                Command::Poll(reply) => {
+                    drain_app(&mut node, &mut host);
+                    let _ = reply.send(());
+                }
                 Command::Register(r, reply) => {
                     let now = host.wall_ms();
                     let _ = reply.send(node.registry_mut().register(r, now));
@@ -409,5 +452,14 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
             }
         }
         node.on_timeout(&mut host);
+        drain_app(&mut node, &mut host);
+    }
+}
+
+/// Send what the application queued.
+fn drain_app<A: App>(node: &mut Node, host: &mut UdpHost<'_, A>) {
+    for (target, payload) in host.app.take_outbound() {
+        // A refusal (unknown peer, window full) drops the message, as a lost datagram would.
+        let _ = node.deliver(host, &target, &payload);
     }
 }

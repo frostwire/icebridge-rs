@@ -77,7 +77,11 @@ impl Java {
             .args(["127.0.0.1", "0"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if std::env::var("ICEBRIDGE_JAVA_STDERR").is_ok() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .expect("start java");
         let stdout = child.stdout.take().expect("stdout");
@@ -541,5 +545,335 @@ fn measure_java_to_rust_and_rust_to_java_bursts_under_reordering() {
             "rust->java burst 30, {pct}% delayed up to {max_us} us: delivered {got}/30 in {:?}",
             started.elapsed()
         );
+    }
+}
+
+// ---- application protocols: search, catalog browse and torrent metadata ----
+
+use icebridge::app::digest::tokenize;
+use icebridge::app::driver::{Client, ServiceApp};
+use icebridge::app::service::{Event, LocalIndex, LocalTorrent, Service, ServiceConfig};
+use std::collections::HashMap;
+
+/// An in-memory index; a query matches the torrents whose name contains all its tokens.
+struct TestIndex {
+    torrents: Vec<LocalTorrent>,
+    files: HashMap<[u8; 20], Vec<u8>>,
+}
+
+impl LocalIndex for TestIndex {
+    fn search(&self, keywords: &str, limit: usize) -> Vec<LocalTorrent> {
+        let query = tokenize(keywords);
+        self.torrents
+            .iter()
+            .filter(|t| {
+                let name = tokenize(&t.name);
+                !query.is_empty() && query.iter().all(|q| name.contains(q))
+            })
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    fn list_all(&self) -> Vec<LocalTorrent> {
+        self.torrents.clone()
+    }
+
+    fn torrent_bytes(&self, info_hash: &[u8; 20]) -> Option<Vec<u8>> {
+        self.files.get(info_hash).cloned()
+    }
+}
+
+/// A minimal valid `.torrent` of about `pad` extra bytes, and its info hash (the SHA-1 of the
+/// bencoded info dictionary), so FrostWire's fetcher accepts it as the torrent it asked for.
+fn make_torrent(name: &str, pad: usize) -> ([u8; 20], Vec<u8>) {
+    use sha1::{Digest, Sha1};
+    let mut info = Vec::new();
+    info.extend_from_slice(
+        format!(
+            "d6:lengthi1e4:name{}:{name}12:piece lengthi16384e6:pieces20:",
+            name.len()
+        )
+        .as_bytes(),
+    );
+    info.extend_from_slice(&[7u8; 20]);
+    info.push(b'e');
+    let mut file = Vec::new();
+    file.extend_from_slice(format!("d7:comment{pad}:").as_bytes());
+    file.extend(std::iter::repeat_n(b'x', pad));
+    file.extend_from_slice(b"4:info");
+    file.extend_from_slice(&info);
+    file.push(b'e');
+    (Sha1::digest(&info).into(), file)
+}
+
+fn torrent(i: u8, name: &str, publisher: [u8; 32]) -> LocalTorrent {
+    LocalTorrent {
+        info_hash: [i; 20],
+        name: name.to_string(),
+        size_bytes: 1_000_000 * i64::from(i),
+        file_count: i32::from(i),
+        publisher,
+        publisher_node_id: None,
+        matched_file: None,
+    }
+}
+
+/// A Rust node running the application service.
+struct RustApp {
+    handle: Handle,
+    client: Client<TestIndex>,
+}
+
+impl RustApp {
+    fn start(seed: [u8; 32], index: TestIndex, public_catalog: bool) -> Self {
+        let service = Service::new(
+            Identity::from_seed(&seed),
+            index,
+            ServiceConfig {
+                public_catalog,
+                ..ServiceConfig::default()
+            },
+            0x5eed,
+        );
+        let (app, client) = ServiceApp::new(service);
+        let handle = spawn(
+            Identity::from_seed(&seed),
+            Config::default(),
+            "127.0.0.1:0".parse().expect("addr"),
+            app,
+        )
+        .expect("spawn");
+        Self { handle, client }
+    }
+
+    fn know(&self, public: &[u8; 32], addr: SocketAddr) {
+        let rec = PeerRecord::new(
+            *public,
+            addr.ip().to_string(),
+            addr.port(),
+            Role::Both,
+            0,
+            None,
+        );
+        assert!(self.handle.register(rec));
+    }
+
+    fn events(&self, want: usize) -> Vec<Event> {
+        let deadline = std::time::Instant::now() + WAIT;
+        let mut got = Vec::new();
+        while got.len() < want && std::time::Instant::now() < deadline {
+            got.extend(self.client.wait_events(Duration::from_millis(200)));
+        }
+        got
+    }
+}
+
+fn names_of(line: &str) -> Vec<String> {
+    let names = line.split("names=").nth(1).unwrap_or("").trim();
+    names
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| String::from_utf8(unhex(n)).expect("utf8"))
+        .collect()
+}
+
+#[test]
+fn test_a_java_client_searches_a_rust_node_and_verifies_every_chunk() {
+    let Some(cp) = java_cp() else { return };
+    let mut java = Java::start(&cp, &hex(&seed("java-peer")));
+    let publisher = [9u8; 32];
+    let mut torrents = vec![
+        torrent(1, "Ubuntu 26.04 Desktop <amd64> & friends", publisher),
+        torrent(2, "Ubuntu Server 26.04", publisher),
+        torrent(3, "Fedora Workstation 44", publisher),
+    ];
+    for i in 0..12u8 {
+        torrents.push(torrent(
+            10 + i,
+            &format!("Ubuntu mirror image {i}"),
+            publisher,
+        ));
+    }
+    let rust = RustApp::start(
+        seed("rust-peer"),
+        TestIndex {
+            torrents,
+            files: HashMap::new(),
+        },
+        false,
+    );
+    java.register(rust.handle.public(), rust.handle.local_addr(), "BOTH");
+    // The node routes answers through its registry, as Java does, and loopback peers are not
+    // learned from sessions: tell it where the client is.
+    rust.know(&java.public, java.addr());
+    java.command(&format!(
+        "search {} {}",
+        hex(rust.handle.public()),
+        hex(b"ubuntu")
+    ));
+    let line = java.expect("SEARCHED");
+    assert!(line.contains("rows=14 chunks=3 verified=true"), "{line}");
+    let names = names_of(&line);
+    assert_eq!(names.len(), 14);
+    assert!(names.contains(&"Ubuntu 26.04 Desktop <amd64> & friends".to_string()));
+    assert!(!names.iter().any(|n| n.contains("Fedora")));
+    // A query with no match: one empty, verified, final chunk.
+    java.command(&format!(
+        "search {} {}",
+        hex(rust.handle.public()),
+        hex(b"nonexistentterm")
+    ));
+    let line = java.expect("SEARCHED");
+    assert!(line.contains("rows=0 chunks=1 verified=true"), "{line}");
+}
+
+#[test]
+fn test_a_java_client_browses_a_rust_catalog_and_fetches_its_torrent() {
+    let Some(cp) = java_cp() else { return };
+    let mut java = Java::start(&cp, &hex(&seed("java-peer")));
+    let publisher = [9u8; 32];
+    let torrents: Vec<LocalTorrent> = (1..=12u8)
+        .map(|i| {
+            torrent(
+                i,
+                &format!("Catalog entry number {i} \u{e9}\u{2603}"),
+                publisher,
+            )
+        })
+        .collect();
+    let (file_hash, file) = make_torrent("served by rust", 3_000);
+    let mut files = HashMap::new();
+    files.insert(file_hash, file.clone());
+    let rust = RustApp::start(seed("rust-peer"), TestIndex { torrents, files }, true);
+    java.register(rust.handle.public(), rust.handle.local_addr(), "BOTH");
+    rust.know(&java.public, java.addr());
+    java.command(&format!("browse {}", hex(rust.handle.public())));
+    let line = java.expect("BROWSED");
+    assert!(line.starts_with("BROWSED 12 "), "{line}");
+    let first = String::from_utf8(unhex(
+        line.split_whitespace()
+            .nth(2)
+            .expect("names")
+            .split(',')
+            .next()
+            .expect("one"),
+    ))
+    .expect("utf8");
+    assert_eq!(first, "Catalog entry number 1 \u{e9}\u{2603}");
+    java.command(&format!(
+        "fetch {} {}",
+        hex(rust.handle.public()),
+        hex(&file_hash)
+    ));
+    let line = java.expect("FETCHED");
+    let digest: String = sha2_hex(&file);
+    assert_eq!(line, format!("FETCHED {} {digest}", file.len()));
+    // A torrent the node does not have is refused with a signed error: no bytes.
+    java.command(&format!(
+        "fetch {} {}",
+        hex(rust.handle.public()),
+        hex(&[6u8; 20])
+    ));
+    assert_eq!(java.expect("FETCHED"), "FETCHED NONE -");
+}
+
+fn sha2_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn test_a_rust_client_searches_browses_and_fetches_from_a_java_node() {
+    let Some(cp) = java_cp() else { return };
+    let mut java = Java::start(&cp, &hex(&seed("java-peer")));
+    let rust = RustApp::start(
+        seed("rust-peer"),
+        TestIndex {
+            torrents: vec![],
+            files: HashMap::new(),
+        },
+        false,
+    );
+    rust.know(&java.public, java.addr());
+    java.register(rust.handle.public(), rust.handle.local_addr(), "BOTH");
+    let (file_hash, file) = make_torrent("served by java", 2_000);
+    for (i, name) in [
+        "Ubuntu 26.04 Desktop",
+        "Ubuntu Server",
+        "Fedora Workstation",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let torrent_hex = if i == 0 { hex(&file) } else { "-".to_string() };
+        let ih = if i == 0 { file_hash } else { [i as u8 + 1; 20] };
+        java.command(&format!(
+            "share {} {} {} {} {} {}",
+            hex(&ih),
+            hex(name.as_bytes()),
+            1_000_000 * (i + 1),
+            i + 1,
+            hex(&java.public),
+            torrent_hex
+        ));
+        assert_eq!(java.expect("SHARED"), "SHARED");
+    }
+    // Search.
+    let nonce = rust
+        .client
+        .search("ubuntu", 25, 1, &[java.public], 20_000)
+        .expect("search");
+    rust.handle.poll();
+    let events = rust.events(1);
+    match events.as_slice() {
+        [Event::SearchResults {
+            nonce: n,
+            responder,
+            rows,
+        }] => {
+            assert_eq!((n, responder), (&nonce, &java.public));
+            let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+            names.sort_unstable();
+            assert_eq!(names, ["Ubuntu 26.04 Desktop", "Ubuntu Server"]);
+            assert!(rows
+                .iter()
+                .all(|r| r.publisher == java.public && r.public_catalog));
+        }
+        other => panic!("unexpected events {other:?}"),
+    }
+    // Catalog.
+    rust.client.browse(&java.public, 20_000);
+    rust.handle.poll();
+    match rust.events(1).as_slice() {
+        [Event::Catalog { peer, entries }] => {
+            assert_eq!(peer, &java.public);
+            assert_eq!(entries.len(), 3);
+            assert_eq!(entries[0].name, "Ubuntu 26.04 Desktop");
+        }
+        other => panic!("unexpected events {other:?}"),
+    }
+    // Torrent metadata.
+    rust.client.fetch_metadata(&java.public, &file_hash, 20_000);
+    rust.handle.poll();
+    match rust.events(1).as_slice() {
+        [Event::Torrent {
+            holder,
+            info_hash,
+            bytes,
+        }] => {
+            assert_eq!((holder, info_hash), (&java.public, &file_hash));
+            assert_eq!(bytes, &file);
+        }
+        other => panic!("unexpected events {other:?}"),
+    }
+    rust.client.fetch_metadata(&java.public, &[2u8; 20], 20_000);
+    rust.handle.poll();
+    match rust.events(1).as_slice() {
+        [Event::TorrentRefused { code, .. }] => assert_eq!(code, "NOT_FOUND"),
+        other => panic!("unexpected events {other:?}"),
     }
 }

@@ -15,9 +15,12 @@ use crate::json::Value;
 
 pub mod catalog;
 pub mod digest;
+pub mod directory;
+pub mod driver;
 mod fold;
 pub mod metadata;
 pub mod search;
+pub mod service;
 
 /// Most clock skew, in seconds, a signed request or response may carry.
 pub const MAX_TIMESTAMP_SKEW_SEC: i64 = 5 * 60;
