@@ -41,6 +41,7 @@ fn test_binary_mines_an_identity_and_runs_a_node_until_stdin_closes() {
     let mut child = Command::new(BIN)
         .args([
             "run",
+            "--relay-profile",
             "--difficulty",
             "8",
             "--bind",

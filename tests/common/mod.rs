@@ -417,6 +417,24 @@ impl Sim {
         std::mem::take(&mut m.host.outbox)
     }
 
+    /// Hand a burst of datagrams to machine `i` through `on_datagrams`; returns what it sent.
+    pub fn inject_burst(
+        &mut self,
+        i: usize,
+        burst: &[(SocketAddr, Vec<u8>)],
+    ) -> Vec<(SocketAddr, Vec<u8>)> {
+        let now = self.now_ns;
+        let m = &mut self.machines[i];
+        m.host.now_ns = now;
+        m.host.wall_ms = 1_764_806_400_000 + (now - 1_000_000_000) / 1_000_000;
+        let view: Vec<icebridge::node::Datagram<'_>> = burst
+            .iter()
+            .map(|(from, data)| icebridge::node::Datagram { from: *from, data })
+            .collect();
+        m.node.on_datagrams(&mut m.host, &view);
+        std::mem::take(&mut m.host.outbox)
+    }
+
     /// Complete a handshake from a raw peer to machine `i`: returns the node's datagrams.
     pub fn raw_handshake(&mut self, i: usize, peer: &mut RawPeer, expected: bool) {
         let node_pub = self.public(i);

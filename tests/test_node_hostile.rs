@@ -267,3 +267,90 @@ fn test_path_challenge_moves_a_session_only_after_the_new_address_answers() {
     assert_eq!(out[0].0, moved);
     assert_eq!(sim.received(n).len(), 1);
 }
+
+fn delayed(every: u32, max_delay_ms: u64) -> (Sim, usize, RawPeer) {
+    use icebridge::node::AckPolicy;
+    let mut sim = Sim::new(15);
+    let cfg = Config {
+        identity_difficulty: 0,
+        ack_policy: AckPolicy::Delayed {
+            every,
+            max_delay_ms,
+        },
+        ..Config::default()
+    };
+    let n = sim.add(1, cfg);
+    let node_pub = sim.public(n);
+    let mut peer = RawPeer::new(50, addr(50, 7000), 0xABCDEF, node_pub);
+    sim.raw_handshake(n, &mut peer, true);
+    (sim, n, peer)
+}
+
+#[test]
+fn test_delayed_acks_are_cumulative_and_leave_after_every_n_packets() {
+    let (mut sim, n, peer) = delayed(4, 50);
+    for seq in 1..=3u32 {
+        let out = sim.inject(
+            n,
+            peer.addr,
+            &peer.protected(PacketType::Data, seq, 0, b"d"),
+        );
+        assert!(out.is_empty(), "packet {seq} must not be acknowledged yet");
+    }
+    let out = sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 4, 0, b"d"));
+    assert_eq!(out.len(), 1);
+    let (ty, _, ack, _) = peer.open(&out[0].1).expect("ack");
+    assert_eq!((ty, ack), (PacketType::DataAck, 4));
+    assert_eq!(sim.received(n).len(), 4);
+}
+
+#[test]
+fn test_delayed_acks_leave_when_the_delay_expires_or_the_driver_flushes() {
+    let (mut sim, n, peer) = delayed(100, 20);
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"a"));
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 2, 0, b"b"));
+    // The node asks to be woken for the acknowledgement it owes.
+    let due = sim.machines[n].node.next_deadline_ns().expect("deadline");
+    assert!(due <= sim.now_ns + 21_000_000, "due within the 20 ms delay");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&seen);
+    sim.filter = Some(Box::new(move |_, _, b| {
+        log.borrow_mut().push(b.to_vec());
+        true
+    }));
+    sim.run_for(30);
+    let acks: Vec<u32> = seen
+        .borrow()
+        .iter()
+        .filter_map(|d| peer.open(d))
+        .filter(|o| o.0 == PacketType::DataAck)
+        .map(|o| o.2)
+        .collect();
+    assert_eq!(acks, [2], "one cumulative acknowledgement");
+    // A burst the driver ends with flush_acks is acknowledged at once.
+    sim.filter = None;
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 3, 0, b"c"));
+    let now = sim.now_ns;
+    let m = &mut sim.machines[n];
+    m.host.now_ns = now;
+    m.node.flush_acks(&mut m.host);
+    let out = std::mem::take(&mut m.host.outbox);
+    assert_eq!(out.len(), 1);
+    assert_eq!(peer.open(&out[0].1).map(|o| o.2), Some(3));
+    // Nothing owed any more: only the idle timer remains.
+    assert!(sim.machines[n].node.next_deadline_ns().expect("idle") > sim.now_ns + 60_000_000_000);
+}
+
+#[test]
+fn test_a_duplicate_clears_the_owed_acknowledgement() {
+    let (mut sim, n, peer) = delayed(100, 20);
+    let d = peer.protected(PacketType::Data, 1, 0, b"a");
+    sim.inject(n, peer.addr, &d);
+    let out = sim.inject(n, peer.addr, &d); // duplicate: acknowledged immediately
+    assert_eq!(out.len(), 1);
+    sim.machines[n].host.now_ns = sim.now_ns + 100_000_000;
+    let (now, m) = (sim.now_ns + 100_000_000, &mut sim.machines[n]);
+    m.host.now_ns = now;
+    m.node.on_timeout(&mut m.host);
+    assert!(m.host.outbox.is_empty(), "nothing left to acknowledge");
+}

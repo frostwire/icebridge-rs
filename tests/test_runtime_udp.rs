@@ -133,3 +133,39 @@ fn test_apps_refuse_local_delivery_unless_they_opt_in() {
     let mut app = Collect(tx);
     assert!(!app.deliver_local(&[0; 32], &[1; 32], b"x"));
 }
+
+#[test]
+fn test_a_peer_registered_at_the_nodes_own_address_is_a_local_poll_client() {
+    struct Poller(Sender<([u8; 32], Vec<u8>)>);
+    impl App for Poller {
+        fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool {
+            false
+        }
+        fn deliver_local(&mut self, target: &[u8; 32], _source: &[u8; 32], payload: &[u8]) -> bool {
+            self.0.send((*target, payload.to_vec())).is_ok()
+        }
+    }
+    let (tx, rx) = channel();
+    let h = spawn(
+        Identity::from_seed(&[5; 32]),
+        easy(),
+        "127.0.0.1:0".parse().expect("addr"),
+        Poller(tx),
+    )
+    .expect("spawn");
+    let client = [6u8; 32];
+    let rec = PeerRecord::new(
+        client,
+        "127.0.0.1".into(),
+        h.local_addr().port(),
+        Role::Client,
+        0,
+        None,
+    );
+    assert!(h.register(rec));
+    assert!(h.deliver(client, b"for the poller".to_vec()));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).expect("local"),
+        (client, b"for the poller".to_vec())
+    );
+}
