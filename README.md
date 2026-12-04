@@ -11,8 +11,20 @@ implementation ships in FrostWire for desktop and Android. This repository is th
 to be shared by FrostWire (through JNI on Android) and by the MentisDB family: MentisChat and
 MentisNet.
 
-**Status: just started.** There is no code yet beyond the crate skeleton. The plan is in
+**Status.** The transport, the application protocols, identity and discovery work and interoperate
+with FrostWire's Java implementation in both directions; the node runs as `icebridge-relay`. What
+is verified against Java, and what is not, is in [`docs/INTEROP.md`](docs/INTEROP.md); measurements
+are in [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md); what is left is in
 [`docs/ROADMAP.md`](docs/ROADMAP.md).
+
+| Module | What it is |
+|---|---|
+| `wire`, `auth`, `session`, `node` | rUDP v2: packets, handshake, per-packet signatures, the sans-IO session state machine (windows, retransmission, fragments, relay frames, out-of-order buffering) |
+| `runtime`, `miner`, `bin/icebridge-relay`, `bin/icebridge-load` | the one-thread UDP driver, proof-of-work mining, the relay binary and a load generator |
+| `app` | search, catalog browse, torrent metadata and keyword digests (JSON and signatures as Gson writes them), the peer directory, and a service that serves and issues them |
+| `control` | the HTTP/JSON control API of the Java daemon, token protected, on loopback |
+| `identity`, `identity_record`, `identity_file`, `bip39` | keys, signed identity records, FrostWire's `identity.dat`, 24-word seed phrases |
+| `lan`, `hostcache`, `rendezvous`, `dht` (feature) | LAN beacon, host cache file, DHT topics, and rendezvous on the Mainline DHT |
 
 ## The specification
 
