@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod vectors;
+
 use icebridge::host::Host;
 use icebridge::identity::Identity;
 use icebridge::node::{Config, Node};

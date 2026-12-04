@@ -1,0 +1,36 @@
+//! Hostile application payloads never panic, and what decodes re-encodes to something that decodes
+//! to the same value.
+#![no_main]
+use icebridge::app::catalog::{decode_and_verify_page, parse_manifest, BrowseRequest};
+use icebridge::app::digest::{tokenize, IndexDigest};
+use icebridge::app::metadata::{MetadataChunk, MetadataRequest};
+use icebridge::app::search::{SearchRequest, SearchResponse};
+use icebridge::{b64, json};
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|data: &[u8]| {
+    if let Some(r) = SearchRequest::from_json(data) {
+        assert_eq!(SearchRequest::from_json(r.to_json().as_bytes()), Some(r));
+    }
+    if let Some(r) = SearchResponse::from_json(data) {
+        let again = SearchResponse::from_json(r.to_json().as_bytes());
+        assert!(again.is_some());
+    }
+    if let Some(r) = BrowseRequest::from_json(data) {
+        assert_eq!(BrowseRequest::from_json(r.to_json().as_bytes()), Some(r));
+    }
+    if let Some(r) = MetadataRequest::from_json(data) {
+        assert_eq!(MetadataRequest::from_json(r.to_json().as_bytes()), Some(r));
+    }
+    if let Some(r) = MetadataChunk::from_json(data) {
+        assert_eq!(MetadataChunk::from_json(r.to_json().as_bytes()), Some(r));
+    }
+    let _ = parse_manifest(data);
+    let _ = decode_and_verify_page(data, &[vec![0; 32]], &[7; 32]);
+    let _ = IndexDigest::from_bytes(data);
+    let _ = json::parse(data);
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = tokenize(text);
+        let _ = b64::decode(text);
+    }
+});

@@ -22,9 +22,12 @@
 //!
 //! See `docs/ROADMAP.md` for what is still to come.
 
+pub mod app;
 pub mod auth;
+pub mod b64;
 pub mod host;
 pub mod identity;
+pub mod json;
 pub mod limiter;
 pub mod miner;
 pub mod node;

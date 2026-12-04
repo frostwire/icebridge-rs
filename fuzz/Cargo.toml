@@ -47,3 +47,10 @@ path = "fuzz_targets/node_datagram.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "app_codecs"
+path = "fuzz_targets/app_codecs.rs"
+test = false
+doc = false
+bench = false
