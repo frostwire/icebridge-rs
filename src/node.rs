@@ -1333,47 +1333,97 @@ impl Node {
             return;
         }
         if pkt.seq != received.wrapping_add(1) {
+            // Ahead of a gap: keep it (the peer's window bounds the buffer) and let the gap fill.
+            // Nothing is acknowledged, so the acknowledgements stay what a go-back-N peer sends.
+            if matches!(
+                pkt.ty,
+                PacketType::Data
+                    | PacketType::DataFrag
+                    | PacketType::DataEnd
+                    | PacketType::Relay
+                    | PacketType::RelayResponse
+            ) {
+                let s = some_or!(self.sessions.get_mut(&pkt.cid));
+                s.buffer_ahead(pkt.ty, pkt.seq, pkt.body);
+            }
             return;
         }
+        if !self.accept_in_order(host, &pkt, &peer, now_ms) {
+            return;
+        }
+        // The gap this packet closed may release packets that arrived early.
+        while let Some(next) = self
+            .sessions
+            .get_mut(&pkt.cid)
+            .and_then(Session::take_next_buffered)
+        {
+            let early = Pkt {
+                ty: next.ty,
+                cid: pkt.cid,
+                seq: next.sequence,
+                ack: pkt.ack,
+                body: &next.body,
+            };
+            if !self.accept_in_order(host, &early, &peer, now_ms) {
+                if let Some(s) = self.sessions.get_mut(&pkt.cid) {
+                    s.clear_buffered();
+                }
+                break;
+            }
+        }
+        let s = some_or!(self.sessions.get_mut(&pkt.cid));
+        let (unsent, first) = (s.ack_unsent, s.ack_unsent == 1);
+        match self.cfg.ack_policy {
+            AckPolicy::Delayed {
+                every,
+                max_delay_ms,
+            } if unsent < every => {
+                if first {
+                    self.ack_pending.push(pkt.cid);
+                    self.ack_due_ms.get_or_insert(now_ms + max_delay_ms);
+                }
+            }
+            _ => self.send_ack(host, pkt.cid),
+        }
+        self.flush(host, pkt.cid);
+        self.reschedule(pkt.cid);
+    }
+
+    /// Deliver the next in-order packet and advance the receive state. False when the packet was
+    /// not accepted (invalid, or the application refused it): it is then not acknowledged.
+    fn accept_in_order<H: Host>(
+        &mut self,
+        host: &mut H,
+        pkt: &Pkt<'_>,
+        peer: &[u8; 32],
+        now_ms: u64,
+    ) -> bool {
+        let s = some_or!(self.sessions.get(&pkt.cid), false);
         if s.fragment_group.is_some()
             && !matches!(pkt.ty, PacketType::DataFrag | PacketType::DataEnd)
         {
-            return;
+            return false;
         }
         let accepted = match pkt.ty {
-            PacketType::Data => valid_payload(pkt.body) && host.on_message(&peer, pkt.body),
+            PacketType::Data => valid_payload(pkt.body) && host.on_message(peer, pkt.body),
             PacketType::DataFrag | PacketType::DataEnd => {
-                self.handle_fragment(host, pkt, &peer, now_ms)
+                self.handle_fragment(host, *pkt, peer, now_ms)
             }
             PacketType::Relay => self.handle_relay(host, pkt.cid, pkt.body),
             PacketType::RelayResponse => {
                 pkt.body.len() > 32
                     && pkt.body.len() - 32 <= relay::MAX_APP_PAYLOAD
-                    && host.on_message(&peer, &pkt.body[32..])
+                    && host.on_message(peer, &pkt.body[32..])
             }
-            _ => return,
+            _ => false,
         };
         if accepted {
-            let s = some_or!(self.sessions.get_mut(&pkt.cid));
+            let s = some_or!(self.sessions.get_mut(&pkt.cid), false);
             s.receive_remote(pkt.seq, now_ms);
             s.ack_local(pkt.ack, &mut self.totals);
             s.ack_unsent += 1;
-            let (unsent, first) = (s.ack_unsent, s.ack_unsent == 1);
-            match self.cfg.ack_policy {
-                AckPolicy::Delayed {
-                    every,
-                    max_delay_ms,
-                } if unsent < every => {
-                    if first {
-                        self.ack_pending.push(pkt.cid);
-                        self.ack_due_ms.get_or_insert(now_ms + max_delay_ms);
-                    }
-                }
-                _ => self.send_ack(host, pkt.cid),
-            }
-            self.flush(host, pkt.cid);
-            self.reschedule(pkt.cid);
         }
+        accepted
     }
 
     /// Send the cumulative acknowledgement of a session now.

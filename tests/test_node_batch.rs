@@ -62,21 +62,19 @@ fn test_one_forged_packet_in_a_burst_is_dropped_and_the_rest_still_delivered() {
             )
         })
         .collect();
-    // Corrupt packet 6: packets 1 to 5 deliver, 6 is refused, so 7 to 10 are a gap and wait.
+    // Corrupt packet 6: packets 1 to 5 deliver, 6 is refused, so 7 to 10 arrive ahead of a gap and are buffered.
     let last = burst[5].1.len() - 1;
     burst[5].1[last] ^= 1;
     sim.inject_burst(n, &burst);
     let got: Vec<u8> = sim.received(n).iter().map(|r| r.1[0]).collect();
     assert_eq!(got, [1, 2, 3, 4, 5]);
-    // The honest 6 arrives later and the sequence resumes.
+    // The honest 6 arrives later: it releases the buffered 7 to 10 in order.
     sim.inject_burst(
         n,
-        &[
-            (peer.addr, peer.protected(PacketType::Data, 6, 0, &[6; 10])),
-            (peer.addr, burst[6].1.clone()),
-        ],
+        &[(peer.addr, peer.protected(PacketType::Data, 6, 0, &[6; 10]))],
     );
-    assert_eq!(sim.received(n).len(), 7);
+    let all: Vec<u8> = sim.received(n).iter().map(|r| r.1[0]).collect();
+    assert_eq!(all, (1..=10u8).collect::<Vec<_>>());
 }
 
 #[test]

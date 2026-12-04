@@ -245,6 +245,17 @@ struct Shim {
 
 impl Shim {
     fn start(rust: SocketAddr, java: SocketAddr, loss_percent: u64) -> Self {
+        Self::start_with(rust, java, loss_percent, 10, 3_000)
+    }
+
+    /// `reorder_percent` of the datagrams are held back by up to `max_delay_us` microseconds.
+    fn start_with(
+        rust: SocketAddr,
+        java: SocketAddr,
+        loss_percent: u64,
+        reorder_percent: u64,
+        max_delay_us: u64,
+    ) -> Self {
         // `facing_java` is the address Java talks to (it believes that is the Rust node);
         // `facing_rust` is the address the Rust node talks to (it believes that is Java).
         let facing_java = UdpSocket::bind("127.0.0.1:0").expect("bind");
@@ -296,8 +307,8 @@ impl Shim {
                     }
                     forwarded.fetch_add(1, Ordering::Relaxed);
                     let packet = buf[..n].to_vec();
-                    let delay = if next() % 100 < 10 {
-                        Duration::from_micros(next() % 3_000)
+                    let delay = if next() % 100 < reorder_percent {
+                        Duration::from_micros(next() % max_delay_us)
                     } else {
                         Duration::ZERO
                     };
@@ -410,4 +421,125 @@ fn test_a_rust_relay_forwards_between_two_java_leaves() {
         (from, payload.as_slice()),
         (*relay.handle.public(), &b"via the rust relay"[..])
     );
+}
+
+/// Sends a burst of small messages from `from` to `to` through a reordering shim and reports how
+/// many arrive in time and how long it took. Used to compare Java and Rust receivers.
+fn burst_through_shim(
+    sender: &mut Java,
+    receiver: &mut Java,
+    burst: usize,
+    reorder_percent: u64,
+    max_delay_us: u64,
+) -> (usize, Duration) {
+    // The shim sits between the two Java nodes; each believes the other is at a shim socket.
+    let shim = Shim::start_with(
+        sender.addr(),
+        receiver.addr(),
+        0,
+        reorder_percent,
+        max_delay_us,
+    );
+    sender.register(&receiver.public, shim.toward_java, "BOTH");
+    receiver.register(&sender.public, shim.toward_rust, "BOTH");
+    let started = std::time::Instant::now();
+    for i in 0..burst {
+        sender.command(&format!(
+            "send {} {}",
+            hex(&receiver.public),
+            hex(&[i as u8; 200])
+        ));
+    }
+    let mut got = 0;
+    let deadline = started + Duration::from_secs(25);
+    while got < burst {
+        match receiver
+            .events
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        {
+            Ok(l) if l.starts_with("RECV") => got += 1,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    (got, started.elapsed())
+}
+
+#[test]
+#[ignore = "measurement: run with --ignored --nocapture"]
+fn measure_java_to_java_burst_under_reordering() {
+    let Some(cp) = java_cp() else { return };
+    for (pct, max_us) in [
+        (0u64, 0u64),
+        (10, 3_000),
+        (30, 10_000),
+        (50, 20_000),
+        (50, 100_000),
+    ] {
+        let mut a = Java::start(&cp, &hex(&seed("java-peer")));
+        let mut b = Java::start(&cp, &hex(&seed("java-peer-b")));
+        let (got, took) = burst_through_shim(&mut a, &mut b, 30, pct, max_us.max(1));
+        eprintln!(
+            "java->java burst 30, {pct}% of packets delayed up to {max_us} us: delivered {got}/30 in {took:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "measurement: run with --ignored --nocapture"]
+fn measure_java_to_rust_and_rust_to_java_bursts_under_reordering() {
+    let Some(cp) = java_cp() else { return };
+    for (pct, max_us) in [(10u64, 3_000u64), (30, 10_000), (50, 20_000), (50, 100_000)] {
+        // Java sends, the Rust node receives.
+        let mut j = Java::start(&cp, &hex(&seed("java-peer")));
+        let r = Rust::start(seed("rust-peer"));
+        let shim = Shim::start_with(r.handle.local_addr(), j.addr(), 0, pct, max_us);
+        r.know(&j.public, shim.toward_java, Role::Both);
+        j.register(r.handle.public(), shim.toward_rust, "BOTH");
+        let started = std::time::Instant::now();
+        for i in 0..30usize {
+            j.command(&format!(
+                "send {} {}",
+                hex(r.handle.public()),
+                hex(&[i as u8; 200])
+            ));
+        }
+        let mut got = 0;
+        while got < 30 && r.inbox.recv_timeout(Duration::from_secs(25)).is_ok() {
+            got += 1;
+        }
+        eprintln!(
+            "java->rust burst 30, {pct}% delayed up to {max_us} us: delivered {got}/30 in {:?}",
+            started.elapsed()
+        );
+        drop(shim);
+        drop(r);
+        drop(j);
+        // The Rust node sends, Java receives.
+        let mut j = Java::start(&cp, &hex(&seed("java-peer")));
+        let r = Rust::start(seed("rust-peer"));
+        let shim = Shim::start_with(r.handle.local_addr(), j.addr(), 0, pct, max_us);
+        r.know(&j.public, shim.toward_java, Role::Both);
+        j.register(r.handle.public(), shim.toward_rust, "BOTH");
+        let started = std::time::Instant::now();
+        for i in 0..30usize {
+            assert!(r.handle.deliver(j.public, vec![i as u8; 200]));
+        }
+        let mut got = 0;
+        let deadline = started + Duration::from_secs(25);
+        while got < 30 {
+            match j
+                .events
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
+                Ok(l) if l.starts_with("RECV") => got += 1,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        eprintln!(
+            "rust->java burst 30, {pct}% delayed up to {max_us} us: delivered {got}/30 in {:?}",
+            started.elapsed()
+        );
+    }
 }

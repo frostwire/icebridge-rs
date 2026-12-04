@@ -74,11 +74,25 @@ bounded here by the three load generators and the machine, not by the relay. It 
 
 * The Java relay's global 2000 packets per second admission limit caps its throughput below its CPU
   capacity. Raising it is a Java-side decision; the Rust node leaves it at Java's value by default.
-* The receiver delivers in order and drops gaps (go-back-N), in Java and in Rust. A burst of 30
-  packets that arrives badly reordered makes progress by its in-order prefix per retransmission
-  round, and an association is abandoned after 5 retries, so heavy reordering starves both
-  implementations. A Rust receiver could buffer out-of-order packets and still send the same
-  cumulative acknowledgements (wire-compatible); that is a future improvement, not done.
+* Reordering. Java's receiver delivers in order and drops everything that arrives ahead of a gap
+  (go-back-N). The Rust receiver now buffers packets that arrive ahead of a gap, up to the peer's
+  32-packet window, and delivers them when the gap closes; its acknowledgements are the same
+  cumulative ones, so it is wire-compatible. Measured with `tests/interop_java.rs`
+  (`measure_*`, ignored by default), 30 small messages sent in a burst through a UDP shim that
+  delays a share of the datagrams:
+
+  | shim (share delayed, up to) | Java to Java | Java to Rust | Rust to Java |
+  |---|---|---|---|
+  | none | 30/30 in 0.1 s | | |
+  | 10 %, 3 ms | 30/30 in 4.1 s | 30/30 in 0.05 s | 28/30 in 25 s (timeout) |
+  | 30 %, 10 ms | 30/30 in 8.1 s | 30/30 in 0.06 s | 30/30 in 11.6 s |
+  | 50 %, 20 ms | 19/30 in 25 s | 30/30 in 0.09 s | 20/30 in 25 s |
+  | 50 %, 100 ms | 15/30 in 25 s | 30/30 in 0.27 s | 15/30 in 25 s |
+
+  So heavy reordering collapses Java alone, a Rust receiver fixes the receiving direction, and a
+  Java receiver stays the limit for what Rust sends it. Real networks reorder little, but multipath,
+  mobile and NAT-rebinding paths do, and every lost packet already costs a Java sender a 500 ms
+  retransmission round, so the buffer also shortens loss recovery for packets behind the hole.
 * `Ed25519` verification is 22 us on this machine; nothing else in the packet path is above 15 ns.
 
 ## Not done yet

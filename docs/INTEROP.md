@@ -25,7 +25,7 @@ on every push and nightly:
 | 12 percent datagram loss plus mild reordering (UDP shim), 10 fragmented messages and a 5 KB reply | passes |
 | Key rotation (a peer restarting with a new connection id) | covered in Rust simulation only, not yet against Java |
 | Hostile packets and the fuzz corpus replayed against the Java node | not done |
-| Heavy reordering of a large burst | fails for Java and Rust alike (go-back-N receivers, see `docs/PERFORMANCE.md`) |
+| Burst of 30 under heavy reordering | Java to Java collapses (15 to 19 of 30 delivered in 25 s at 50 % delayed); a Rust receiver delivers all 30 in under 0.3 s because it buffers ahead of a gap; a Java receiver still limits what Rust sends it (numbers in `docs/PERFORMANCE.md`) |
 | Search, catalog, torrent metadata, index digest, karma messages (the application protocols above IBP1) | not implemented: the Rust node carries IBP1 payloads opaquely |
 | DHT rendezvous (BEP 5, BEP 44), host cache, LAN beacon, control HTTP surface | not implemented |
 | Android (JNI) and desktop in-process use | not implemented |
@@ -40,3 +40,25 @@ on every push and nightly:
   the address that opened the session; the Rust node does the same.
 * The relay's global admission limit (2000 packets per second) is configurable in Rust and kept at
   Java's value by default.
+
+## Receiver strategy (reordering)
+
+Java's `RudpSessionManager` accepts only `receivedThroughRemote + 1`, drops everything else
+without acknowledging it, and its sender retransmits every unacknowledged packet on a
+500 ms * 2^min(retries, 3) schedule until 5 retries or 15 s. A burst reordered by a few
+milliseconds therefore loses all packets that overtook the delayed one, and recovery costs a
+retransmission round per hole.
+
+The best strategy that stays wire-compatible with Java senders is receiver-side only: buffer
+verified packets that arrive ahead of a gap (at most the 32-packet send window; Java never has
+more in flight), keep the acknowledgement cumulative (never selective, the wire has no field for
+it), deliver the run when the gap closes, and acknowledge once through the end of the run. A Java
+sender cannot tell: it sees the same cumulative acks, only sooner. The Rust node does this. A
+buffered packet that the application later refuses discards the packets behind it (the sender
+retransmits them). Control packets are never buffered.
+
+Duplicate-ack fast retransmit was considered and not built: Java receivers do not send duplicate
+acks for out-of-order packets (they send nothing), so it could only help Rust to Rust, and the
+Rust sender keeps Java's retransmission schedule by default (maintainer decision). A tuned
+schedule (RTT-based retransmission timeout) would help Rust-to-Java reordering and loss and is a
+candidate for a non-default profile.

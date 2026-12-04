@@ -8,13 +8,26 @@
 use crate::auth::{Ack, Hello};
 use crate::identity::PeerKey;
 use crate::wire::packet::PacketType;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 
 /// Most packets a session may hold awaiting acknowledgement.
 pub(crate) const MAX_PENDING_PACKETS: usize = 512;
 /// Most bytes a session may retain (each pending packet counts twice: plain and signed copy).
 pub(crate) const MAX_RETAINED_BYTES: u64 = 1024 * 1024;
+
+/// Most inbound packets a session buffers ahead of a gap (the peer's send window).
+pub(crate) const MAX_BUFFERED_INBOUND: u32 = 32;
+
+/// An inbound packet that arrived ahead of a gap, verified and waiting for its turn.
+pub(crate) struct Buffered {
+    /// Packet type.
+    pub(crate) ty: PacketType,
+    /// Sequence number.
+    pub(crate) sequence: u32,
+    /// Payload (signature already removed).
+    pub(crate) body: Vec<u8>,
+}
 
 /// An outbound packet awaiting acknowledgement.
 pub(crate) struct Pending {
@@ -103,6 +116,8 @@ pub(crate) struct Session {
     retained_bytes: u64,
     /// Accepted packets not yet acknowledged to the peer.
     pub(crate) ack_unsent: u32,
+    /// Verified packets that arrived ahead of a gap, by sequence.
+    buffered: BTreeMap<u32, Buffered>,
     /// Last time this session did something, milliseconds.
     last_activity_ms: u64,
     /// Last time the registry was refreshed from this session (wall-clock ms).
@@ -144,6 +159,7 @@ impl Session {
             pending: VecDeque::new(),
             retained_bytes: 0,
             ack_unsent: 0,
+            buffered: BTreeMap::new(),
             last_activity_ms: now_ms,
             last_registry_touch_ms: 0,
             deadline_ms: None,
@@ -270,6 +286,36 @@ impl Session {
         self.received_through_remote = sequence;
         self.last_activity_ms = now_ms;
         true
+    }
+
+    /// Keep a verified packet that arrived ahead of a gap, until the missing packets arrive.
+    /// False when it is outside the peer's window, already held, or the buffer is full.
+    pub(crate) fn buffer_ahead(&mut self, ty: PacketType, sequence: u32, body: &[u8]) -> bool {
+        let distance = sequence.wrapping_sub(self.received_through_remote);
+        if !(2..=MAX_BUFFERED_INBOUND).contains(&distance) || self.buffered.contains_key(&sequence)
+        {
+            return false;
+        }
+        self.buffered.insert(
+            sequence,
+            Buffered {
+                ty,
+                sequence,
+                body: body.to_vec(),
+            },
+        );
+        true
+    }
+
+    /// The buffered packet that is next in order, if the gap has been filled.
+    pub(crate) fn take_next_buffered(&mut self) -> Option<Buffered> {
+        self.buffered
+            .remove(&self.received_through_remote.wrapping_add(1))
+    }
+
+    /// Forget buffered packets (a rejected packet invalidates the ones behind it).
+    pub(crate) fn clear_buffered(&mut self) {
+        self.buffered.clear();
     }
 
     /// Queue a packet. False when the per-session limits would be exceeded.
