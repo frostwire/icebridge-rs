@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 env:
-  FROSTWIRE_REF: master
+  FROSTWIRE_REF: 78188de71aa2ec1f19a5cb06bda1ac4e6b378a8e
 
 jobs:
   vectors-in-sync:
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '27'
       - name: Regenerate the vectors from the Java code and compare
         run: |
           if [ ! -x tools/interop/regenerate_vectors.sh ]; then
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '27'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Interop scenarios
