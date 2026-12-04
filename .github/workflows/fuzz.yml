@@ -40,7 +40,7 @@ jobs:
         run: |
           if [ -f fuzz/Cargo.toml ]; then
             for t in $(cargo fuzz list); do
-              cargo fuzz run "$t" "fuzz/corpus/$t" -- -runs=0 -timeout=30
+              cargo fuzz run --target x86_64-unknown-linux-gnu "$t" "fuzz/corpus/$t" -- -runs=0 -timeout=30
             done
           fi
       - name: Fuzz (30 s per target on pushes, 300 s nightly or as asked)
@@ -60,7 +60,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           FAILED=0
           for t in $(cargo fuzz list); do
-            if cargo fuzz run "$t" -- -max_total_time="$SECS" -timeout=30 -rss_limit_mb=2048 > "fuzz-$t.log" 2>&1; then
+            if cargo fuzz run --target x86_64-unknown-linux-gnu "$t" -- -max_total_time="$SECS" -timeout=30 -rss_limit_mb=2048 > "fuzz-$t.log" 2>&1; then
               echo "| \`$t\` | clean |" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "| \`$t\` | **CRASH, see artifacts** |" >> "$GITHUB_STEP_SUMMARY"

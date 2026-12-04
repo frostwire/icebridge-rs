@@ -30,13 +30,23 @@ jobs:
         with:
           distribution: temurin
           java-version: '27'
+          cache: gradle
+          cache-dependency-path: |
+            frostwire/desktop/*.gradle
+            frostwire/desktop/gradle/wrapper/gradle-wrapper.properties
       - name: Regenerate the vectors from the Java code and compare
         run: |
           if [ ! -x tools/interop/regenerate_vectors.sh ]; then
             echo "Vector generator not wired yet." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          tools/interop/regenerate_vectors.sh frostwire /tmp/vectors
+          # Maven Central rate-limits CI runners (HTTP 429); retry the generation only. The
+          # comparison below is never retried.
+          for attempt in 1 2 3; do
+            tools/interop/regenerate_vectors.sh frostwire /tmp/vectors && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "generation failed (attempt $attempt), retrying in 60 s"; sleep 60
+          done
           # README.md in spec/vectors is hand-written; every generated JSON file must match, and the
           # set of JSON files must be identical in both directions.
           diff -ru --exclude=README.md spec/vectors /tmp/vectors
@@ -55,6 +65,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '27'
+          cache: gradle
+          cache-dependency-path: |
+            frostwire/desktop/*.gradle
+            frostwire/desktop/gradle/wrapper/gradle-wrapper.properties
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Interop scenarios

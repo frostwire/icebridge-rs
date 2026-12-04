@@ -59,9 +59,9 @@ jobs:
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Coverage tables on the run page
         run: |
-          python3 tools/coverage_summary.py "Coverage (src/)" coverage.json --fail-under-line "${COVERAGE_FLOOR:-90}" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 tools/coverage_summary.py "Coverage (src/)" coverage.json --fail-under-line "${COVERAGE_FLOOR:-95}" | tee -a "$GITHUB_STEP_SUMMARY"
         env:
-          COVERAGE_FLOOR: '90'
+          COVERAGE_FLOOR: '95'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
