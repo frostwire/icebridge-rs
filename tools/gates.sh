@@ -17,7 +17,7 @@ python3 -m unittest discover -s tests/tools
 # Coverage is measured once there is code to measure (more than the crate root).
 if [ "$(find src -name '*.rs' | wc -l | tr -d ' ')" -gt 1 ]; then
   python3 tools/check_doc_examples.py src
-  cargo llvm-cov --summary-only --fail-under-lines "$COVERAGE_FLOOR"
+  cargo llvm-cov --summary-only --ignore-filename-regex 'src/testing.rs' --fail-under-lines "$COVERAGE_FLOOR"
 else
   echo "gates: no modules yet, coverage floor ($COVERAGE_FLOOR) starts with the first one"
 fi

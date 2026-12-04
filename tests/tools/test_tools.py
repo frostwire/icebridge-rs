@@ -78,6 +78,9 @@ class DocExamples(unittest.TestCase):
     def test_private_items_and_hidden_items_are_ignored(self):
         self.assertEqual([], self.scan("fn private() {}\n#[doc(hidden)]\npub fn hidden() {}\n"))
 
+    def test_crate_private_items_are_not_public_api(self):
+        self.assertEqual([], self.scan("pub(crate) fn internal() {}\npub(super) struct S;\n"))
+
     def test_methods_enums_traits_and_aliases_are_checked(self):
         found = self.scan("impl X {\n    pub fn m(&self) {}\n}\npub enum E {}\npub trait T {}\npub type A = u8;\n")
         self.assertEqual(["m", "E", "T", "A"], [name for _, _, name in found])

@@ -7,14 +7,14 @@ The rule of this repository is that every public function, method, struct, enum,
 alias reads like a manual page: a description and a runnable example (a fenced code block, which
 `cargo test --doc` compiles and runs). `missing_docs` already forces a doc comment; this checks the
 example. Enum variants and struct fields are documented by `missing_docs` and need no example of
-their own. Items marked `#[doc(hidden)]` are skipped. Exit status 1 lists the offenders.
+their own. Items marked `#[doc(hidden)]` and crate-private items (`pub(crate)`) are skipped. Exit status 1 lists the offenders.
 """
 import re
 import sys
 from pathlib import Path
 
 ITEM = re.compile(
-    r"^\s*pub(?:\([a-z: ]+\))?\s+(?:const\s+|async\s+|unsafe\s+)*(fn|struct|enum|trait|type)\s+(\w+)"
+    r"^\s*pub\s+(?:const\s+|async\s+|unsafe\s+)*(fn|struct|enum|trait|type)\s+(\w+)"
 )
 
 

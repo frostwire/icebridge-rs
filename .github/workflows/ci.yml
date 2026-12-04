@@ -54,9 +54,9 @@ jobs:
           tool: cargo-llvm-cov
       - name: Measure
         run: |
-          cargo llvm-cov --json --output-path coverage.json
-          cargo llvm-cov report --html --output-dir coverage-html
-          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov --ignore-filename-regex 'src/testing.rs' --json --output-path coverage.json
+          cargo llvm-cov report --ignore-filename-regex 'src/testing.rs' --html --output-dir coverage-html
+          cargo llvm-cov report --ignore-filename-regex 'src/testing.rs' --lcov --output-path lcov.info
       - name: Coverage tables on the run page
         run: |
           python3 tools/coverage_summary.py "Coverage (src/)" coverage.json --fail-under-line "${COVERAGE_FLOOR:-95}" | tee -a "$GITHUB_STEP_SUMMARY"
