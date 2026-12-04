@@ -22,7 +22,7 @@ on every push and nightly:
 | 120 KB and 90 KB messages (fragmentation and reassembly) both ways | passes |
 | Java node as relay between two Rust leaves (RELAY_RESPONSE) | passes |
 | Rust node as relay between two Java leaves | passes |
-| 12 percent datagram loss plus mild reordering (UDP shim), 10 fragmented messages and a 5 KB reply | passes |
+| 12 percent datagram loss both ways, adjacent datagrams swapped on the way to the Rust node, 10 fragmented messages sent one at a time and a 5 KB reply | passes. Reordering toward Java is not tested because Java cannot take it (next row), and a burst of messages through the lossy link outlasts the five retries on slow CI runners |
 | Key rotation (a peer restarting with a new connection id) | covered in Rust simulation only, not yet against Java |
 | Hostile packets and the fuzz corpus replayed against the Java node | not done |
 | Burst of 30 under heavy reordering | Java to Java collapses (15 to 19 of 30 delivered in 25 s at 50 % delayed); a Rust receiver delivers all 30 in under 0.3 s because it buffers ahead of a gap; a Java receiver still limits what Rust sends it (numbers in `docs/PERFORMANCE.md`) |
