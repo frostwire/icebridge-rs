@@ -27,6 +27,7 @@ pub mod auth;
 pub mod b64;
 pub mod bencode;
 pub mod bip39;
+pub mod control;
 #[cfg(feature = "dht")]
 pub mod dht;
 pub mod host;

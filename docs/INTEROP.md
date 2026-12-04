@@ -31,9 +31,11 @@ on every push and nightly:
 | A Java `MeshTorrentMetadataFetcher` fetches a multi-chunk `.torrent` from a Rust node and Java accepts the info hash; a missing torrent is refused with a signed `NOT_FOUND` | passes |
 | A Rust client searches, browses and fetches from a Java node (`IncomingSearchRequestHandler`, `RelaySearchService`) | passes |
 | Index digest, cluster digest and `NODE_META` announcements: codecs and bits | vectors only (Java directory not driven live) |
+| FrostWire's own `IceBridgeClient` drives the Rust node's control API: `/health`, `rudpPort` from `/metrics`, a signed `/register` (proof of work and clock checked), `/route`, `/lookup`, `/send` through the node to a second Rust node, `/consumer`, and `/poll` collecting a message relayed to the registered local endpoint | passes |
 | Karma | not an IBP1 protocol: it travels on the DHT and Bitcoin header anchors (see ROADMAP) |
-| DHT rendezvous (BEP 5, BEP 44), host cache, LAN beacon, control HTTP surface | not implemented |
-| Android (JNI) and desktop in-process use | not implemented |
+| Identity records (versions 1 to 4), BIP39 seed phrases, `identity.dat` (JDK and BouncyCastle X25519 encodings), LAN beacon, host cache file, DHT topic names | Java vectors, every case Java accepts or refuses |
+| DHT rendezvous (BEP 5 announce and lookup, BEP 44 identity records) over `frostwire-dht` | private DHT of six Rust nodes on loopback only; not against libtorrent's DHT, not against the public DHT |
+| Android (JNI) and desktop in-process use | not implemented (see ROADMAP) |
 
 ## Differences and discoveries
 
@@ -80,3 +82,20 @@ acks for out-of-order packets (they send nothing), so it could only help Rust to
 Rust sender keeps Java's retransmission schedule by default (maintainer decision). A tuned
 schedule (RTT-based retransmission timeout) would help Rust-to-Java reordering and loss and is a
 candidate for a non-default profile.
+
+## The control API
+
+`icebridge::control` serves the HTTP/JSON surface of FrostWire's `ControlServer` (loopback, bearer
+token in `X-IceBridge-Token`, URL-safe base64, `{"ok":..,"data"|"error":..}`), so the Java client
+works unchanged against `icebridge-relay run --control 127.0.0.1:6891`. Differences:
+
+* `/events` is always an empty list (this node keeps no event log), `/catalog` and `/torrent` are
+  validated and then refused with the message the Java daemon gives when no fetcher is attached.
+  The metrics fields this node does not measure (`relayRateLimited`, `searchRateLimited`,
+  `powRejected`, `spamMarkedDropped`, `evicted`, the `transport*` and `requestWork*` counters,
+  `verifyFailures`) are 0.
+* Requests must carry `Content-Length` (chunked request bodies are refused); the server is
+  threaded, not Netty.
+* The API refuses to bind a public address unless `--control-public` is passed.
+* `deliver_local` messages (the client registered at the node's own address) reach the client's
+  `/poll` queue only after `POST /consumer` (the Java client does that on `register`).

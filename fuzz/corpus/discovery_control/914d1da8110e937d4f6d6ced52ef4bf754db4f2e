@@ -1,0 +1,2 @@
+POST /send
+{"targetPub":"AAAAWWWWWWWWWWWWWWWWWWWWWWW","payload":"AAA!!!!!!!!!!!!96654,21448327,2147483","Ad":3}

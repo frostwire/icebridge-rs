@@ -26,7 +26,7 @@ for attempt in 1 2 3; do
   echo "classpath build failed (attempt $attempt), retrying in 60 s"; sleep 60
 done
 mkdir -p "$work/peer"
-javac -proc:none -cp "$(cat "$work/cp.txt")" -d "$work/peer" "$here/java/JavaPeer.java"
+javac -proc:none -cp "$(cat "$work/cp.txt")" -d "$work/peer" "$here/java/JavaPeer.java" "$here/java/ControlClient.java"
 
 cd "$repo"
 ICEBRIDGE_JAVA_CP="$work/peer:$(cat "$work/cp.txt")" ICEBRIDGE_REQUIRE_JAVA=1 \

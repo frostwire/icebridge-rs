@@ -1,0 +1,2 @@
+POST /register
+{"pub":"x","host":"h","rudpPort":1,"timt":"h","rudpPorte":"y"}

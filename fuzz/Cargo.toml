@@ -54,3 +54,10 @@ path = "fuzz_targets/app_codecs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "discovery_control"
+path = "fuzz_targets/discovery_control.rs"
+test = false
+doc = false
+bench = false

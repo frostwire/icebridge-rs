@@ -877,3 +877,188 @@ fn test_a_rust_client_searches_browses_and_fetches_from_a_java_node() {
         other => panic!("unexpected events {other:?}"),
     }
 }
+
+// ---- the control API against FrostWire's own client ----
+
+use icebridge::control::http::ControlServer;
+use icebridge::control::queue::InboundQueue;
+use icebridge::control::runtime_backend::{QueueApp, RuntimeBackend};
+use icebridge::control::tokens::Tokens;
+use icebridge::control::Api;
+
+/// FrostWire's `IceBridgeClient` in a child process.
+struct ControlJava {
+    child: Child,
+    stdin: ChildStdin,
+    events: Receiver<String>,
+}
+
+impl ControlJava {
+    fn start(cp: &str, port: u16, token: &str, seed_hex: &str) -> Self {
+        let mut child = Command::new("java")
+            .args([
+                "--enable-native-access=ALL-UNNAMED",
+                "-cp",
+                cp,
+                "icebridge.interop.ControlClient",
+            ])
+            .args([&port.to_string(), token, seed_hex])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(if std::env::var("ICEBRIDGE_JAVA_STDERR").is_ok() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
+            .spawn()
+            .expect("start java");
+        let stdout = child.stdout.take().expect("stdout");
+        let stdin = child.stdin.take().expect("stdin");
+        let (tx, events) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            events,
+        }
+    }
+
+    fn ask(&mut self, command: &str) -> String {
+        writeln!(self.stdin, "{command}").expect("write");
+        self.stdin.flush().expect("flush");
+        self.events
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("timeout on {command}"))
+    }
+}
+
+impl Drop for ControlJava {
+    fn drop(&mut self) {
+        let _ = writeln!(self.stdin, "quit");
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn test_frostwires_control_client_drives_a_rust_node() {
+    let Some(cp) = java_cp() else { return };
+    // Node A has the control API; node B is a plain node with a queue of its own.
+    let queue_a = Arc::new(InboundQueue::new());
+    let a = Arc::new(
+        spawn(
+            Identity::from_seed(&seed("rust-peer")),
+            Config::default(),
+            "127.0.0.1:0".parse().unwrap(),
+            QueueApp::new(Arc::clone(&queue_a)),
+        )
+        .unwrap(),
+    );
+    let queue_b = Arc::new(InboundQueue::new());
+    let b = spawn(
+        Identity::from_seed(&seed("rust-peer-b")),
+        Config::default(),
+        "127.0.0.1:0".parse().unwrap(),
+        QueueApp::new(Arc::clone(&queue_b)),
+    )
+    .unwrap();
+    let tokens = Arc::new(Tokens::in_memory());
+    tokens.add_runtime_token("interop-token").unwrap();
+    let api = Api::new(
+        RuntimeBackend::new(Arc::clone(&a)),
+        tokens,
+        Arc::clone(&queue_a),
+        20,
+    );
+    let control = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    let java_seed = seed("java-peer");
+    let java_pub = *Identity::from_seed(&java_seed).public();
+    let mut java = ControlJava::start(
+        &cp,
+        control.local_addr().port(),
+        "interop-token",
+        &hex(&java_seed),
+    );
+
+    assert_eq!(java.ask("health"), "HEALTH true");
+    assert_eq!(java.ask("rudp"), format!("RUDP {}", a.local_addr().port()));
+    // The client registers its identity at the node's own address: a local endpoint.
+    assert_eq!(
+        java.ask(&format!("register 127.0.0.1 {}", a.local_addr().port())),
+        "REGISTER true"
+    );
+    assert_eq!(
+        java.ask(&format!(
+            "route {} 127.0.0.1 {}",
+            hex(b.public()),
+            b.local_addr().port()
+        )),
+        "ROUTE true"
+    );
+    let lookup = java.ask("lookup 10");
+    assert!(lookup.starts_with("LOOKUP 2 "), "{lookup}");
+    assert!(
+        lookup.contains(&hex(&java_pub)) && lookup.contains(&hex(b.public())),
+        "{lookup}"
+    );
+
+    // Java sends through node A to node B (with an IBP1 protocol id).
+    assert!(b.register(PeerRecord::new(
+        *a.public(),
+        "127.0.0.1".into(),
+        a.local_addr().port(),
+        Role::Both,
+        0,
+        None,
+    )));
+    assert_eq!(
+        java.ask(&format!(
+            "send {} 3 {}",
+            hex(b.public()),
+            hex(b"from java via rust")
+        )),
+        "SEND true"
+    );
+    let deadline = std::time::Instant::now() + WAIT;
+    let got = loop {
+        let polled = queue_b.poll(None, 10);
+        if let Some(m) = polled.into_iter().next() {
+            break m;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "node B received nothing"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        (got.source, got.protocol_id, got.payload.as_slice()),
+        (*a.public(), 3, &b"from java via rust"[..])
+    );
+
+    // Node B sends to the Java client's identity; node A relays it to the registered local
+    // endpoint, and the client collects it with /poll.
+    assert!(b.deliver(java_pub, b"IBP1\x00\x01for the java client".to_vec()));
+    let deadline = std::time::Instant::now() + WAIT;
+    let polled = loop {
+        let line = java.ask("poll 10");
+        if !line.starts_with("POLLED 0") {
+            break line;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the client polled nothing"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(polled.starts_with("POLLED 1 "), "{polled}");
+    assert!(
+        polled.ends_with(&format!(":1:{}", hex(b"for the java client"))),
+        "{polled}"
+    );
+}

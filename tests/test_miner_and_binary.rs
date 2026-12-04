@@ -256,3 +256,112 @@ fn test_load_generator_rejects_bad_usage() {
         .expect("run");
     assert_eq!(status.code(), Some(2));
 }
+
+#[test]
+fn test_binary_serves_the_control_api_with_a_generated_token() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("icebridge-control-bin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let tokens = dir.join("tokens.txt");
+    let mut child = Command::new(BIN)
+        .args([
+            "run",
+            "--bind",
+            "127.0.0.1:0",
+            "--control",
+            "127.0.0.1:0",
+            "--tokens",
+        ])
+        .arg(&tokens)
+        .args(["--seed", &fixture("rust-peer")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start");
+    let mut lines = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut read = |prefix: &str| {
+        let mut line = String::new();
+        lines.read_line(&mut line).expect("line");
+        assert!(line.starts_with(prefix), "{line}");
+        line.trim()[prefix.len()..].trim().to_string()
+    };
+    let ready = read("READY");
+    let port: u16 = ready
+        .split(' ')
+        .nth(1)
+        .expect("port")
+        .parse()
+        .expect("number");
+    let token = read("TOKEN");
+    assert_eq!(token.len(), 64);
+    let control: std::net::SocketAddr = read("CONTROL").parse().expect("addr");
+    let ask = |path: &str, token: &str| {
+        let mut s = std::net::TcpStream::connect(control).expect("connect");
+        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nX-IceBridge-Token: {token}\r\nConnection: close\r\n\r\n").expect("write");
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("read");
+        out
+    };
+    assert!(ask("/health", "").contains(r#""data":"ok""#));
+    assert!(ask("/metrics", "wrong").starts_with("HTTP/1.1 401"));
+    let metrics = ask("/metrics", &token);
+    assert!(
+        metrics.contains(&format!(r#""rudpPort":{port}"#)),
+        "{metrics}"
+    );
+    assert!(std::fs::read_to_string(&tokens)
+        .expect("file")
+        .contains(&token));
+    drop(child.stdin.take());
+    assert!(child.wait().expect("exit").success());
+    // A second run reuses the token in the file and prints no new one.
+    let mut again = Command::new(BIN)
+        .args([
+            "run",
+            "--bind",
+            "127.0.0.1:0",
+            "--control",
+            "127.0.0.1:0",
+            "--tokens",
+        ])
+        .arg(&tokens)
+        .args(["--seed", &fixture("rust-peer")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start again");
+    let mut out = BufReader::new(again.stdout.take().expect("stdout"));
+    let mut first = String::new();
+    out.read_line(&mut first).expect("READY");
+    let mut second = String::new();
+    out.read_line(&mut second).expect("second line");
+    assert!(second.starts_with("CONTROL"), "no TOKEN line: {second}");
+    drop(again.stdin.take());
+    assert!(again.wait().expect("exit").success());
+    // Bad control arguments.
+    let other_tokens = dir.join("other-tokens.txt");
+    let other_tokens = other_tokens.to_string_lossy().into_owned();
+    for extra in [
+        vec!["--control", "not an address"],
+        vec!["--control", "0.0.0.0:0", "--tokens", other_tokens.as_str()],
+    ] {
+        let status = Command::new(BIN)
+            .args([
+                "run",
+                "--bind",
+                "127.0.0.1:0",
+                "--seed",
+                &fixture("rust-peer"),
+            ])
+            .args(&extra)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("run");
+        assert!(!status.success(), "{extra:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

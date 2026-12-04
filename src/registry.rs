@@ -374,6 +374,37 @@ impl PeerRegistry {
         result
     }
 
+    /// Up to `max` known peers in random order, only those that can forward when
+    /// `forwarders_only` (`PeerRegistry.lookupPeers`). `random(n)` must return a value in `0..n`.
+    ///
+    /// ```
+    /// use icebridge::registry::{PeerRecord, PeerRegistry, Role};
+    /// let mut r = PeerRegistry::new(10, 50.0);
+    /// r.register(PeerRecord::new([1; 32], "10.0.0.1".into(), 6889, Role::Client, 1, None), 1);
+    /// r.register(PeerRecord::new([2; 32], "10.0.0.2".into(), 6889, Role::Forwarder, 1, None), 1);
+    /// assert_eq!(r.lookup_peers(10, false, &mut |_| 0).len(), 2);
+    /// assert_eq!(r.lookup_peers(10, true, &mut |_| 0).len(), 1);
+    /// assert!(r.lookup_peers(0, false, &mut |_| 0).is_empty());
+    /// ```
+    pub fn lookup_peers(
+        &self,
+        max: usize,
+        forwarders_only: bool,
+        random: &mut dyn FnMut(usize) -> usize,
+    ) -> Vec<&PeerRecord> {
+        let mut eligible: Vec<&PeerRecord> = self
+            .by_pub
+            .values()
+            .filter(|r| !forwarders_only || r.can_forward())
+            .collect();
+        eligible.sort_by_key(|r| r.public);
+        for i in (1..eligible.len()).rev() {
+            eligible.swap(i, random(i + 1) % (i + 1));
+        }
+        eligible.truncate(max);
+        eligible
+    }
+
     /// Drop peers not seen for `ttl_ms`; returns how many.
     ///
     /// ```

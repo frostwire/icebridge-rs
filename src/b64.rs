@@ -63,3 +63,31 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
     // Java rejects non-zero trailing bits only in strict mode; the basic decoder accepts them.
     Some(out)
 }
+
+/// Encode with the URL-safe alphabet (`-` and `_`) and no padding: what the control API writes
+/// (`Base64.getUrlEncoder().withoutPadding()`).
+///
+/// ```
+/// assert_eq!(icebridge::b64::encode_url(&[0xfb, 0xff]), "-_8");
+/// ```
+#[must_use]
+pub fn encode_url(data: &[u8]) -> String {
+    encode(data).replace('+', "-").replace('/', "_")
+}
+
+/// Decode the URL-safe alphabet, with or without padding (`Base64.getUrlDecoder()`). The standard
+/// characters `+` and `/` are refused, as Java refuses them.
+///
+/// ```
+/// use icebridge::b64::decode_url;
+/// assert_eq!(decode_url("-_8").as_deref(), Some(&[0xfb, 0xff][..]));
+/// assert!(decode_url("+/8").is_none());
+/// assert_eq!(decode_url(""), Some(vec![]));
+/// ```
+#[must_use]
+pub fn decode_url(text: &str) -> Option<Vec<u8>> {
+    if text.contains(['+', '/']) {
+        return None;
+    }
+    decode(&text.replace('-', "+").replace('_', "/"))
+}

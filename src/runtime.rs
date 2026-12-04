@@ -97,8 +97,32 @@ enum Command {
     Stats(Sender<(Metrics, usize)>),
     /// Collect and send what the application has queued.
     Poll(Sender<()>),
+    /// Look a peer up in the registry.
+    Lookup([u8; 32], Sender<Option<PeerRecord>>),
+    /// A random sample of registry peers.
+    Peers(usize, bool, Sender<Vec<PeerRecord>>),
+    /// Counters and table sizes.
+    Status(Sender<Status>),
     /// Stop.
     Shutdown,
+}
+
+/// Counters and table sizes of a running node.
+///
+/// ```
+/// use icebridge::runtime::Status;
+/// assert_eq!(Status::default().sessions, 0);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    /// Datagram and handshake counters.
+    pub metrics: Metrics,
+    /// Packets awaiting acknowledgement.
+    pub pending_packets: usize,
+    /// Sessions (handshakes included).
+    pub sessions: usize,
+    /// Peers in the registry.
+    pub registry_size: usize,
 }
 
 /// A handle to a running node. Dropping it shuts the node down.
@@ -227,6 +251,50 @@ impl Handle {
     #[must_use]
     pub fn register(&self, record: PeerRecord) -> bool {
         self.call(|r| Command::Register(record, r)).unwrap_or(false)
+    }
+
+    /// A registry record, if the peer is known.
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// assert!(h.lookup([9; 32]).is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn lookup(&self, public: [u8; 32]) -> Option<PeerRecord> {
+        self.call(|r| Command::Lookup(public, r)).flatten()
+    }
+
+    /// Up to `count` registry peers in random order (only forwarders when `forwarders_only`).
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// assert!(h.peers(10, false).is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn peers(&self, count: usize, forwarders_only: bool) -> Vec<PeerRecord> {
+        self.call(|r| Command::Peers(count, forwarders_only, r))
+            .unwrap_or_default()
+    }
+
+    /// Counters and table sizes.
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// let status = h.status();
+    /// assert_eq!((status.sessions, status.registry_size), (0, 0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn status(&self) -> Status {
+        self.call(Command::Status).unwrap_or_default()
     }
 
     /// Make the driver collect and send what the application has queued, and wait until it did.
@@ -444,6 +512,31 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
                 Command::Poll(reply) => {
                     drain_app(&mut node, &mut host);
                     let _ = reply.send(());
+                }
+                Command::Lookup(public, reply) => {
+                    let _ = reply.send(node.registry().lookup(&public).cloned());
+                }
+                Command::Peers(count, forwarders_only, reply) => {
+                    let mut rng = |n: usize| {
+                        let mut b = [0u8; 8];
+                        host.fill_random(&mut b);
+                        (u64::from_le_bytes(b) % n.max(1) as u64) as usize
+                    };
+                    let peers = node
+                        .registry()
+                        .lookup_peers(count, forwarders_only, &mut rng)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    let _ = reply.send(peers);
+                }
+                Command::Status(reply) => {
+                    let _ = reply.send(Status {
+                        metrics: node.metrics(),
+                        pending_packets: node.pending_packets(),
+                        sessions: node.session_count(),
+                        registry_size: node.registry().len(),
+                    });
                 }
                 Command::Register(r, reply) => {
                     let now = host.wall_ms();

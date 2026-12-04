@@ -28,7 +28,10 @@ fuzz target has run clean, every public item has a documented example, and the C
    [`frostwire-dht`](https://github.com/frostwire/frostwire-dht) behind the `dht` feature, tested on
    a private DHT of six nodes. Not tested live against libtorrent's DHT or the public network.
 7. **Interop (transport done, see docs/INTEROP.md).** A Rust node and a Java node exchanging searches in both directions.
-8. **Bindings.** JNI for FrostWire for Android; a daemon for MentisChat and MentisNet.
+8. **Control surface (done).** The Java daemon's HTTP/JSON control API on loopback, driven by
+   FrostWire's own `IceBridgeClient` in the interop tests; `icebridge-relay run --control`.
+   **Not planned:** JNI bindings for Android and a daemon for MentisChat or MentisNet (nobody
+   asked for them in this phase; the control API is the swap-in path for the desktop client).
 
 Open decisions: the encrypted transport for a future rUDP v3 (QUIC or a Noise-style handshake on
 the existing X25519 keys), and the crate home for MentisNet's identity layer.

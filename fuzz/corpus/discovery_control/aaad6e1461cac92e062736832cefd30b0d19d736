@@ -1,0 +1,2 @@
+POST /consumer
+{"pub":"a","enablEd":true}
