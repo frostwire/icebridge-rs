@@ -3,7 +3,7 @@
 # COVERAGE_FLOOR is a ratchet: raise it when coverage rises, never lower it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-COVERAGE_FLOOR="${COVERAGE_FLOOR:-90}"
+COVERAGE_FLOOR="${COVERAGE_FLOOR:-95}"
 
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
