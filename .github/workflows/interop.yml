@@ -37,7 +37,9 @@ jobs:
             exit 0
           fi
           tools/interop/regenerate_vectors.sh frostwire /tmp/vectors
-          diff -ru spec/vectors /tmp/vectors
+          # README.md in spec/vectors is hand-written; every generated JSON file must match, and the
+          # set of JSON files must be identical in both directions.
+          diff -ru --exclude=README.md spec/vectors /tmp/vectors
 
   end-to-end:
     name: Rust node and Java node talk to each other
