@@ -1,0 +1,13 @@
+allprojects {
+  if (path == ':') {
+    afterEvaluate {
+      tasks.register('printRuntimeClasspath') {
+        dependsOn 'classes'
+        doLast {
+          new File(System.getenv('ICEBRIDGE_CP_OUT')).text =
+            sourceSets.main.runtimeClasspath.asPath
+        }
+      }
+    }
+  }
+}
