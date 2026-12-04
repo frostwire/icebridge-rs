@@ -165,3 +165,40 @@ impl PeerKey {
         self.key.verify_strict(message, &sig).is_ok()
     }
 }
+
+/// Most signatures [`verify_batch`] checks at once.
+pub const MAX_BATCH: usize = 64;
+
+/// Verify up to [`MAX_BATCH`] signatures together. `messages[i]` must have been signed by
+/// `keys[i]` as `signatures[i]`. Returns true only when every signature is valid; on false the
+/// caller verifies one by one to find the bad ones.
+///
+/// Batch verification is about 2.5 times cheaper per signature than [`PeerKey::verify`] for a
+/// batch of 32 (see `docs/PERFORMANCE.md`). It checks a random linear combination, so a forged
+/// signature passes with probability 2^-128, and it accepts signatures with a torsion component
+/// that [`PeerKey::verify`] (which is strict) refuses; the keys used here were validated by a strict
+/// verification during their handshake.
+///
+/// ```
+/// use icebridge::identity::{verify_batch, Identity, PeerKey};
+/// let a = Identity::from_seed(&[1; 32]);
+/// let b = Identity::from_seed(&[2; 32]);
+/// let (ka, kb) = (PeerKey::new(a.public()).expect("key"), PeerKey::new(b.public()).expect("key"));
+/// let sigs = [a.sign(b"one"), b.sign(b"two")];
+/// assert!(verify_batch(&[&b"one"[..], &b"two"[..]], &sigs, &[&ka, &kb]));
+/// assert!(!verify_batch(&[&b"one"[..], &b"TWO"[..]], &sigs, &[&ka, &kb]));
+/// ```
+#[must_use]
+pub fn verify_batch(messages: &[&[u8]], signatures: &[[u8; 64]], keys: &[&PeerKey]) -> bool {
+    let n = messages.len();
+    if n == 0 || n > MAX_BATCH || signatures.len() != n || keys.len() != n {
+        return false;
+    }
+    let mut sigs = [ed25519_dalek::Signature::from_bytes(&[0; 64]); MAX_BATCH];
+    let mut vks = [keys[0].key; MAX_BATCH];
+    for i in 0..n {
+        sigs[i] = ed25519_dalek::Signature::from_bytes(&signatures[i]);
+        vks[i] = keys[i].key;
+    }
+    ed25519_dalek::verify_batch(messages, &sigs[..n], &vks[..n]).is_ok()
+}

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! icebridge-relay mine --bits 20 --out identity.seed
-//! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889
+//! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 [--relay-profile]
 //! ```
 //!
 //! The identity file holds the 32-byte Ed25519 seed as 64 hex characters. `run` prints
@@ -11,7 +11,7 @@
 
 use icebridge::identity::Identity;
 use icebridge::miner::mine;
-use icebridge::node::Config;
+use icebridge::node::{AckPolicy, Config};
 use icebridge::runtime::{spawn, App};
 use std::io::Read;
 use std::net::SocketAddr;
@@ -95,12 +95,23 @@ fn main() -> ExitCode {
             let bind: SocketAddr = flag(&args, "--bind")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 6889)));
-            let cfg = Config {
+            let mut cfg = Config {
                 identity_difficulty: flag(&args, "--difficulty")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(20),
                 ..Config::default()
             };
+            if args.iter().any(|a| a == "--relay-profile") {
+                // A relay that carries traffic: batched cumulative acknowledgements, a global
+                // packet budget far above the Java node's 2000 per second, more sessions.
+                cfg.ack_policy = AckPolicy::Delayed {
+                    every: 8,
+                    max_delay_ms: 5,
+                };
+                cfg.batch_verify = true;
+                cfg.packet_rate_global = 500_000.0;
+                cfg.max_sessions = 4096;
+            }
             let id = Identity::from_seed(&seed);
             match spawn(id, cfg, bind, Logger) {
                 Ok(h) => {

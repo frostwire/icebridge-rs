@@ -30,15 +30,20 @@ missing_panics_doc = "warn"
 missing_safety_doc = "warn"
 
 [dependencies]
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "zeroize"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "zeroize", "batch"] }
 getrandom = "0.3"
 sha1 = "0.10"
 sha2 = "0.10"
 
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 # Tests read the conformance vectors in spec/vectors; the library itself stays dependency-free.
 serde_json = "1"
 
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+[[bench]]
+name = "hot_paths"
+harness = false

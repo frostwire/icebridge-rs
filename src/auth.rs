@@ -310,6 +310,39 @@ fn packet_bytes(
     n
 }
 
+/// Append the message a protected packet signs to `out` (the same bytes [`unprotect`] verifies),
+/// so a caller can verify many signatures together with [`crate::identity::verify_batch`].
+///
+/// ```
+/// use icebridge::auth::{signed_packet_message, PacketMeta};
+/// use icebridge::wire::packet::PacketType;
+/// let meta = PacketMeta { ty: PacketType::Data, cid: 1, sequence: 2, ack_through: 3 };
+/// let mut out = Vec::new();
+/// signed_packet_message(&mut out, &[1; 32], &[2; 32], &[3; 32], &meta, b"body");
+/// assert_eq!(out.len(), 27 + 2 + 96 + 8 + 4 + 4 + 4 + 4);
+/// ```
+pub fn signed_packet_message(
+    out: &mut Vec<u8>,
+    sender: &[u8; 32],
+    recipient: &[u8; 32],
+    transcript: &[u8; 32],
+    meta: &PacketMeta,
+    body: &[u8],
+) {
+    out.extend_from_slice(DOMAIN);
+    out.extend_from_slice(&[PROTOCOL_VERSION, meta.ty.code()]);
+    out.extend_from_slice(sender);
+    out.extend_from_slice(recipient);
+    out.extend_from_slice(transcript);
+    out.extend_from_slice(&meta.cid.to_be_bytes());
+    out.extend_from_slice(&meta.sequence.to_be_bytes());
+    out.extend_from_slice(&meta.ack_through.to_be_bytes());
+    // Bodies are at most MAX_WIRE_PAYLOAD bytes, so the length fits u32.
+    #[allow(clippy::cast_possible_truncation)]
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(body);
+}
+
 /// Why a packet cannot be protected.
 ///
 /// ```

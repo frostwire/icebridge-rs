@@ -107,6 +107,41 @@ pub struct Config {
     pub max_peers: usize,
     /// Registrations per second per key.
     pub max_qps_per_key: f64,
+    /// Authenticated packets accepted per second across all sessions. FrostWire's Java relay
+    /// allows 2000, which caps its throughput; raise it for a relay that should carry more.
+    pub packet_rate_global: f64,
+    /// Verify the signatures of a burst of datagrams together in [`Node::on_datagrams`]: about 2.5
+    /// times less CPU per packet than one by one. Off by default (see [`crate::identity::verify_batch`]
+    /// for the one semantic difference).
+    pub batch_verify: bool,
+    /// When to acknowledge received data. FrostWire acknowledges every packet; acknowledgements
+    /// are cumulative, so batching them is wire-compatible and saves one signature per packet.
+    pub ack_policy: AckPolicy,
+}
+
+/// When a node acknowledges data it has accepted.
+///
+/// ```
+/// use icebridge::node::{AckPolicy, Config};
+/// let relay = Config {
+///     ack_policy: AckPolicy::Delayed { every: 8, max_delay_ms: 5 },
+///     ..Config::default()
+/// };
+/// assert_ne!(relay.ack_policy, AckPolicy::Immediate);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckPolicy {
+    /// One signed DATA_ACK per accepted packet, as the Java node does.
+    Immediate,
+    /// One cumulative DATA_ACK per `every` accepted packets, or after `max_delay_ms`, or when the
+    /// driver calls [`Node::flush_acks`] at the end of a receive burst, whichever comes first.
+    Delayed {
+        /// Accepted packets that force an acknowledgement.
+        every: u32,
+        /// Longest an acknowledgement may wait, milliseconds. Keep it far below the sender's 500 ms
+        /// retransmission interval.
+        max_delay_ms: u64,
+    },
 }
 
 impl Default for Config {
@@ -118,6 +153,9 @@ impl Default for Config {
             mesh_hop_ttl: 3,
             max_peers: 10_000,
             max_qps_per_key: 50.0,
+            packet_rate_global: 2000.0,
+            batch_verify: false,
+            ack_policy: AckPolicy::Immediate,
         }
     }
 }
@@ -236,6 +274,47 @@ pub struct Node {
     closed: bool,
     /// Session cap in force.
     max_sessions: usize,
+    /// Sessions with an acknowledgement waiting to be sent.
+    ack_pending: Vec<u64>,
+    /// When the oldest waiting acknowledgement must go out, milliseconds.
+    ack_due_ms: Option<u64>,
+    /// Signed messages of the burst being batch-verified, back to back.
+    batch_msgs: Vec<u8>,
+    /// The candidates of that burst.
+    batch_cands: Vec<Candidate>,
+}
+
+/// One received datagram of a burst for [`Node::on_datagrams`].
+///
+/// ```
+/// use icebridge::node::Datagram;
+/// let d = Datagram { from: "10.0.0.1:6889".parse().expect("addr"), data: b"bytes" };
+/// assert_eq!(d.data.len(), 5);
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Datagram<'a> {
+    /// The sender's address.
+    pub from: SocketAddr,
+    /// The datagram's bytes.
+    pub data: &'a [u8],
+}
+
+/// A protected packet of a burst whose signature is being verified in a batch.
+struct Candidate {
+    /// Index in the burst.
+    index: usize,
+    /// Connection id.
+    cid: u64,
+    /// The signed message's range in `batch_msgs`.
+    msg: std::ops::Range<usize>,
+    /// The signature.
+    sig: [u8; 64],
+    /// The peer and transcript the message was built for, to detect a session replaced meanwhile.
+    peer: [u8; 32],
+    /// The transcript.
+    transcript: [u8; 32],
+    /// Whether the signature verified.
+    valid: bool,
 }
 
 /// A packet being processed, already authenticated where it needs to be.
@@ -280,6 +359,7 @@ impl Node {
             s ^ (std::ptr::addr_of!(*probe) as usize as u64).rotate_left(17)
         };
         let max_sessions = cfg.max_sessions.min(MAX_GLOBAL_SESSIONS);
+        let packet_rate = cfg.packet_rate_global;
         Self {
             registry: PeerRegistry::new(cfg.max_peers, cfg.max_qps_per_key),
             identity,
@@ -291,12 +371,16 @@ impl Node {
             hello_per_ip: RateLimiter::new(10.0, 2.0, 4096, 60_000),
             hello_in: RateLimiter::new(200.0, 50.0, 1, 60_000),
             hello_out: RateLimiter::new(200.0, 50.0, 1, 60_000),
-            packet_global: RateLimiter::new(2000.0, 2000.0, 1, 60_000),
+            packet_global: RateLimiter::new(packet_rate, packet_rate, 1, 60_000),
             totals: Totals::default(),
             timers: BTreeSet::new(),
             metrics: Metrics::default(),
             closed: false,
             max_sessions,
+            ack_pending: Vec::new(),
+            ack_due_ms: None,
+            batch_msgs: Vec::new(),
+            batch_cands: Vec::new(),
         }
     }
 
@@ -442,9 +526,12 @@ impl Node {
     /// ```
     #[must_use]
     pub fn next_deadline_ns(&self) -> Option<u64> {
-        self.timers
-            .first()
-            .map(|&(ms, _)| ms.saturating_mul(1_000_000))
+        let timer = self.timers.first().map(|&(ms, _)| ms);
+        match (timer, self.ack_due_ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+        .map(|ms| ms.saturating_mul(1_000_000))
     }
 
     // ---- sending -------------------------------------------------------------------------
@@ -560,12 +647,14 @@ impl Node {
                 None => return ProbeState::None,
             }
         };
-        match self.sessions.get(&cid) {
-            Some(s) if s.authenticated => s
-                .remote_pub()
-                .map_or(ProbeState::Pending, |p| ProbeState::Established(*p)),
-            Some(_) => ProbeState::Pending,
-            None => ProbeState::None,
+        let established = self
+            .sessions
+            .get(&cid)
+            .and_then(|s| s.authenticated.then(|| s.remote_pub().copied()).flatten());
+        match (self.sessions.contains_key(&cid), established) {
+            (_, Some(key)) => ProbeState::Established(key),
+            (true, None) => ProbeState::Pending,
+            (false, None) => ProbeState::None,
         }
     }
 
@@ -1214,6 +1303,9 @@ impl Node {
         let received = s.received_through_remote();
         if pkt.seq <= received {
             let ack = received;
+            if let Some(s) = self.sessions.get_mut(&pkt.cid) {
+                s.ack_unsent = 0;
+            }
             self.send_protected(
                 host,
                 from,
@@ -1252,20 +1344,62 @@ impl Node {
             let s = some_or!(self.sessions.get_mut(&pkt.cid));
             s.receive_remote(pkt.seq, now_ms);
             s.ack_local(pkt.ack, &mut self.totals);
-            let ack = s.received_through_remote();
-            self.send_protected(
-                host,
-                from,
-                &PacketMeta {
-                    ty: PacketType::DataAck,
-                    cid: pkt.cid,
-                    sequence: 0,
-                    ack_through: ack,
-                },
-                &[],
-            );
+            s.ack_unsent += 1;
+            let (unsent, first) = (s.ack_unsent, s.ack_unsent == 1);
+            match self.cfg.ack_policy {
+                AckPolicy::Delayed {
+                    every,
+                    max_delay_ms,
+                } if unsent < every => {
+                    if first {
+                        self.ack_pending.push(pkt.cid);
+                        self.ack_due_ms.get_or_insert(now_ms + max_delay_ms);
+                    }
+                }
+                _ => self.send_ack(host, pkt.cid),
+            }
             self.flush(host, pkt.cid);
             self.reschedule(pkt.cid);
+        }
+    }
+
+    /// Send the cumulative acknowledgement of a session now.
+    fn send_ack<H: Host>(&mut self, host: &mut H, cid: u64) {
+        let s = some_or!(self.sessions.get_mut(&cid));
+        s.ack_unsent = 0;
+        let (to, ack) = (s.remote_addr, s.received_through_remote());
+        self.send_protected(
+            host,
+            to,
+            &PacketMeta {
+                ty: PacketType::DataAck,
+                cid,
+                sequence: 0,
+                ack_through: ack,
+            },
+            &[],
+        );
+    }
+
+    /// Send every acknowledgement that is waiting. With [`AckPolicy::Delayed`] a driver calls this
+    /// at the end of each receive burst so acknowledgements leave as soon as the burst is read; the
+    /// node also calls it from [`Node::on_timeout`] when the delay expires.
+    ///
+    /// ```
+    /// use icebridge::identity::Identity;
+    /// use icebridge::node::{Config, Node};
+    /// use icebridge::testing::RecordingHost;
+    /// let mut node = Node::new(Identity::from_seed(&[1; 32]), Config { identity_difficulty: 0, ..Config::default() });
+    /// let mut host = RecordingHost::default();
+    /// node.flush_acks(&mut host); // nothing is waiting
+    /// assert!(host.sent.is_empty());
+    /// ```
+    pub fn flush_acks<H: Host>(&mut self, host: &mut H) {
+        self.ack_due_ms = None;
+        for cid in std::mem::take(&mut self.ack_pending) {
+            if self.sessions.get(&cid).is_some_and(|s| s.ack_unsent > 0) {
+                self.send_ack(host, cid);
+            }
         }
     }
 
@@ -1675,6 +1809,186 @@ impl Node {
         }
     }
 
+    /// Process a burst of datagrams received back to back, in order. With
+    /// [`Config::batch_verify`] the signatures of the protected packets in the burst are verified
+    /// together; the packets are then handled one by one in arrival order, exactly as if they had
+    /// come through [`Node::on_datagram`].
+    ///
+    /// ```
+    /// use icebridge::identity::Identity;
+    /// use icebridge::node::{Config, Datagram, Node};
+    /// use icebridge::testing::RecordingHost;
+    /// let cfg = Config { identity_difficulty: 0, batch_verify: true, ..Config::default() };
+    /// let mut node = Node::new(Identity::from_seed(&[1; 32]), cfg);
+    /// let mut host = RecordingHost::default();
+    /// let from = "10.0.0.9:6889".parse().expect("addr");
+    /// node.on_datagrams(&mut host, &[Datagram { from, data: b"junk" }, Datagram { from, data: b"more" }]);
+    /// assert_eq!(node.metrics().packets_in, 0); // neither is an rUDP packet
+    /// ```
+    pub fn on_datagrams<H: Host>(&mut self, host: &mut H, burst: &[Datagram<'_>]) {
+        if !self.cfg.batch_verify || burst.len() < 2 {
+            for d in burst {
+                self.on_datagram(host, d.from, d.data);
+            }
+            return;
+        }
+        for chunk in burst.chunks(crate::identity::MAX_BATCH) {
+            self.on_chunk(host, chunk);
+        }
+    }
+
+    /// One batch of at most `MAX_BATCH` datagrams.
+    fn on_chunk<H: Host>(&mut self, host: &mut H, chunk: &[Datagram<'_>]) {
+        if self.closed {
+            return;
+        }
+        let now_ms = host.now_ns() / 1_000_000;
+        self.batch_msgs.clear();
+        self.batch_cands.clear();
+        for (index, d) in chunk.iter().enumerate() {
+            self.prepare(index, d, now_ms);
+        }
+        // Verify every candidate together, or one by one when only one or the batch fails.
+        let all_ok = self.batch_cands.len() >= 2 && self.verify_candidates();
+        for c in &mut self.batch_cands {
+            c.valid = all_ok;
+        }
+        if !all_ok {
+            for i in 0..self.batch_cands.len() {
+                self.batch_cands[i].valid = self.verify_candidate(i);
+            }
+        }
+        // Handle the burst in order.
+        let mut next = 0;
+        for (index, d) in chunk.iter().enumerate() {
+            let cand = self.batch_cands.get(next).filter(|c| c.index == index);
+            let Some(c) = cand else {
+                self.on_datagram(host, d.from, d.data);
+                continue;
+            };
+            next += 1;
+            let (cid, valid, peer, transcript) = (c.cid, c.valid, c.peer, c.transcript);
+            // A session replaced earlier in the burst no longer matches what was verified.
+            let live = self
+                .sessions
+                .get(&cid)
+                .is_some_and(|s| s.remote_pub() == Some(&peer) && s.transcript == Some(transcript));
+            if !valid || !live {
+                continue;
+            }
+            if let Ok(view) = PacketView::decode(d.data) {
+                let body_start = HEADER_SIZE;
+                let body_end = d.data.len().saturating_sub(SIGNATURE_LENGTH);
+                let pkt = Pkt {
+                    ty: view.packet_type(),
+                    cid,
+                    seq: view.sequence(),
+                    ack: view.ack_through(),
+                    body: &d.data[body_start..body_end],
+                };
+                self.handle_protected(host, pkt, d.from, now_ms);
+            }
+        }
+    }
+
+    /// Decide whether datagram `index` joins the batch: a protected packet for a session that
+    /// passes the cheap checks. Counts it and charges the global packet limiter like
+    /// [`Node::on_datagram`] would.
+    fn prepare(&mut self, index: usize, d: &Datagram<'_>, now_ms: u64) {
+        if !valid_address(&d.from) {
+            return;
+        }
+        let Ok(view) = PacketView::decode(d.data) else {
+            return;
+        };
+        let ty = view.packet_type();
+        if matches!(ty, PacketType::HolePunch | PacketType::HolePunchResponse)
+            || handshake_unsigned(ty)
+            || view.payload().len() < SIGNATURE_LENGTH
+        {
+            return;
+        }
+        let Some(s) = self.sessions.get(&view.connection_id()) else {
+            return;
+        };
+        let (Some(peer), Some(t)) = (s.remote_pub().copied(), s.transcript) else {
+            return;
+        };
+        if !s.valid_ack(view.ack_through()) || s.remote_key().is_none() {
+            return;
+        }
+        if !self.packet_global.try_acquire((), now_ms) {
+            // Counted as received, then refused by the limiter, like the single-packet path.
+            self.metrics.packets_in += 1;
+            self.metrics.bytes_in += d.data.len() as u64;
+            return;
+        }
+        self.metrics.packets_in += 1;
+        self.metrics.bytes_in += d.data.len() as u64;
+        let payload = view.payload();
+        let body_len = payload.len() - SIGNATURE_LENGTH;
+        let meta = PacketMeta {
+            ty,
+            cid: view.connection_id(),
+            sequence: view.sequence(),
+            ack_through: view.ack_through(),
+        };
+        let start = self.batch_msgs.len();
+        auth::signed_packet_message(
+            &mut self.batch_msgs,
+            &peer,
+            self.identity.public(),
+            &t,
+            &meta,
+            &payload[..body_len],
+        );
+        let mut sig = [0u8; 64];
+        sig.copy_from_slice(&payload[body_len..]);
+        self.batch_cands.push(Candidate {
+            index,
+            cid: view.connection_id(),
+            msg: start..self.batch_msgs.len(),
+            sig,
+            peer,
+            transcript: t,
+            valid: false,
+        });
+    }
+
+    /// Verify all candidates in one batch.
+    fn verify_candidates(&self) -> bool {
+        let n = self.batch_cands.len();
+        let mut msgs: [&[u8]; crate::identity::MAX_BATCH] = [&[]; crate::identity::MAX_BATCH];
+        let mut sigs = [[0u8; 64]; crate::identity::MAX_BATCH];
+        let Some(first) = self
+            .sessions
+            .get(&self.batch_cands[0].cid)
+            .and_then(|s| s.remote_key())
+        else {
+            return false;
+        };
+        let mut keys: [&crate::identity::PeerKey; crate::identity::MAX_BATCH] =
+            [first; crate::identity::MAX_BATCH];
+        for (i, c) in self.batch_cands.iter().enumerate() {
+            let Some(key) = self.sessions.get(&c.cid).and_then(|s| s.remote_key()) else {
+                return false;
+            };
+            msgs[i] = &self.batch_msgs[c.msg.clone()];
+            sigs[i] = c.sig;
+            keys[i] = key;
+        }
+        crate::identity::verify_batch(&msgs[..n], &sigs[..n], &keys[..n])
+    }
+
+    /// Verify one candidate by itself (strict).
+    fn verify_candidate(&self, i: usize) -> bool {
+        let c = &self.batch_cands[i];
+        self.sessions
+            .get(&c.cid)
+            .and_then(|s| s.remote_key())
+            .is_some_and(|k| k.verify(&self.batch_msgs[c.msg.clone()], &c.sig))
+    }
+
     // ---- timers --------------------------------------------------------------------------
 
     /// The earliest moment a session needs attention, milliseconds.
@@ -1733,6 +2047,9 @@ impl Node {
             return;
         }
         let now_ms = host.now_ns() / 1_000_000;
+        if self.ack_due_ms.is_some_and(|d| d <= now_ms) {
+            self.flush_acks(host);
+        }
         while let Some(&(d, cid)) = self.timers.first() {
             if d > now_ms {
                 break;

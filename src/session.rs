@@ -101,6 +101,8 @@ pub(crate) struct Session {
     pending: VecDeque<Pending>,
     /// Bytes retained by `pending`.
     retained_bytes: u64,
+    /// Accepted packets not yet acknowledged to the peer.
+    pub(crate) ack_unsent: u32,
     /// Last time this session did something, milliseconds.
     last_activity_ms: u64,
     /// Last time the registry was refreshed from this session (wall-clock ms).
@@ -141,6 +143,7 @@ impl Session {
             received_through_remote: 0,
             pending: VecDeque::new(),
             retained_bytes: 0,
+            ack_unsent: 0,
             last_activity_ms: now_ms,
             last_registry_touch_ms: 0,
             deadline_ms: None,

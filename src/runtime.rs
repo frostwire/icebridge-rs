@@ -29,7 +29,7 @@
 
 use crate::host::Host;
 use crate::identity::Identity;
-use crate::node::{Config, Node, ProbeState};
+use crate::node::{Config, Datagram, Node, ProbeState};
 use crate::registry::PeerRecord;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -60,6 +60,9 @@ pub trait App: Send + 'static {
         false
     }
 }
+
+/// Most datagrams handled as one burst (and signature batch).
+const MAX_BURST: usize = crate::identity::MAX_BATCH;
 
 /// A command for the driver thread.
 enum Command {
@@ -313,7 +316,8 @@ pub fn spawn<A: App>(
 /// The driver loop.
 fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut app: A) {
     let start = Instant::now();
-    let mut buf = vec![0u8; 65_535];
+    // One reusable receive buffer per datagram of a burst; a valid rUDP packet is under 1200 bytes.
+    let mut arena = vec![[0u8; 2048]; MAX_BURST];
     loop {
         // Sleep until the node's next deadline, or indefinitely without one.
         let now = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -326,18 +330,30 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
             start,
             app: &mut app,
         };
-        match socket.recv_from(&mut buf) {
-            Ok((n, from)) => {
-                if n > 1 {
-                    node.on_datagram(&mut host, from, &buf[..n]);
+        if let Ok((n, from)) = socket.recv_from(&mut arena[0]) {
+            let mut got = [(from, n); MAX_BURST];
+            let mut count = 1;
+            // Drain the burst without sleeping: one switch to non-blocking mode per burst, not per
+            // datagram. The node then verifies the burst together and acknowledges it once.
+            if socket.set_nonblocking(true).is_ok() {
+                while count < MAX_BURST {
+                    let Ok((n, from)) = socket.recv_from(&mut arena[count]) else {
+                        break;
+                    };
+                    got[count] = (from, n);
+                    count += 1;
                 }
+                let _ = socket.set_nonblocking(false);
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => {}
+            let mut burst = [Datagram { from, data: &[] }; MAX_BURST];
+            for i in 0..count {
+                burst[i] = Datagram {
+                    from: got[i].0,
+                    data: &arena[i][..got[i].1],
+                };
+            }
+            node.on_datagrams(&mut host, &burst[..count]);
+            node.flush_acks(&mut host);
         }
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
