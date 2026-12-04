@@ -25,8 +25,12 @@
 pub mod app;
 pub mod auth;
 pub mod b64;
+pub mod bencode;
+pub mod bip39;
 pub mod host;
 pub mod identity;
+pub mod identity_file;
+pub mod identity_record;
 pub mod json;
 pub mod limiter;
 pub mod miner;

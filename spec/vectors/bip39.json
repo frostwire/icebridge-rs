@@ -1,0 +1,197 @@
+{
+  "area": "bip39",
+  "encode": [
+    {
+      "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+    },
+    {
+      "entropy": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "mnemonic": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote"
+    },
+    {
+      "entropy": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "mnemonic": "abandon amount liar amount expire adjust cage candy arch gather drum bullet absurd math era live bid rhythm alien crouch range attend journey unaware"
+    },
+    {
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "mnemonic": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond"
+    },
+    {
+      "entropy": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+      "mnemonic": "expect melody network post fever close gesture clip forget title fiscal salute alcohol raise mirror million grid deputy bottom state replace cute rifle word"
+    },
+    {
+      "entropy": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "mnemonic": "pass artist pottery enable foil fatigue pencil crystal produce grace hill garage arch sun solution note repeat saddle common install rookie gain wife theme"
+    },
+    {
+      "entropy": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f",
+      "mnemonic": "valley moon rude try garage know token dismiss winner tree leisure wrap abandon library army level alcohol debate across beef radio alley deal warm"
+    },
+    {
+      "entropy": "1114171a1d202326292c2f3235383b3e",
+      "mnemonic": "baby pass shoot demise acquire narrow pigeon magnet cram prefer attract latin"
+    },
+    {
+      "entropy": "1114171a1d202326292c2f3235383b3e4144474a",
+      "mnemonic": "baby pass shoot demise acquire narrow pigeon magnet cram prefer attract lady begin casual clarify"
+    },
+    {
+      "entropy": "1114171a1d202326292c2f3235383b3e4144474a4d505356",
+      "mnemonic": "baby pass shoot demise acquire narrow pigeon magnet cram prefer attract lady begin casual circle present fashion recall"
+    },
+    {
+      "entropy": "1114171a1d202326292c2f3235383b3e4144474a4d505356595c5f62",
+      "mnemonic": "baby pass shoot demise acquire narrow pigeon magnet cram prefer attract lady begin casual circle present fashion ready finish salute cash"
+    },
+    {
+      "entropy": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "mnemonic": "output assault guess that stick core tube matter virus number arctic mass duty tired planet green harbor slide auction fix crack fire work arrive"
+    }
+  ],
+  "decode": [
+    {
+      "name": "canonical",
+      "phrase": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "upper case",
+      "phrase": "ABSURD AVOID SCISSORS ANXIETY GATHER LOTTERY CATEGORY DOOR ARMY HALF LONG CAGE BACHELOR ANOTHER EXPECT PEOPLE BLADE SCHOOL EDUCATE CURTAIN SCRUB MONITOR LADY BEYOND",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "mixed case with edges",
+      "phrase": "  ABSURD  AVOID  SCISSORS  ANXIETY  GATHER  LOTTERY  CATEGORY  DOOR  ARMY  HALF  LONG  CAGE  BACHELOR  ANOTHER  EXPECT  PEOPLE  BLADE  SCHOOL  EDUCATE  CURTAIN  SCRUB  MONITOR  LADY  BEYOND  ",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "commas and semicolons",
+      "phrase": "absurd; avoid, scissors, anxiety, gather, lottery, category, door, army, half, long, cage, bachelor, another, expect, people, blade, school, educate, curtain, scrub, monitor, lady, beyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "tabs and newlines",
+      "phrase": "absurd\t\navoid\t\nscissors\t\nanxiety\t\ngather\t\nlottery\t\ncategory\t\ndoor\t\narmy\t\nhalf\t\nlong\t\ncage\t\nbachelor\t\nanother\t\nexpect\t\npeople\t\nblade\t\nschool\t\neducate\t\ncurtain\t\nscrub\t\nmonitor\t\nlady\t\nbeyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "no-break spaces",
+      "phrase": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "ideographic spaces",
+      "phrase": "absurd　avoid　scissors　anxiety　gather　lottery　category　door　army　half　long　cage　bachelor　another　expect　people　blade　school　educate　curtain　scrub　monitor　lady　beyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "en spaces",
+      "phrase": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "fullwidth letters",
+      "phrase": "ａbsurd ａvoid scissors ａnxiety gａther lottery cａtegory door ａrmy hａlf long cａge bａchelor ａnother expect people blａde school educａte curtａin scrub monitor lａdy beyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "unicode lowercase",
+      "phrase": "Absurd Avoid scissors Anxiety gAther lottery cAtegory door Army hAlf long cAge bAchelor Another expect people blAde school educAte curtAin scrub monitor lAdy beyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "twelve words",
+      "phrase": "adapt core drink bullet candy metal hockey service category deer mercy gaze",
+      "normalized": "adapt core drink bullet candy metal hockey service category deer mercy gaze",
+      "entropy": "0306090c0f1215181b1e2124272a2d30"
+    },
+    {
+      "name": "bad checksum",
+      "phrase": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady zoo",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady zoo"
+    },
+    {
+      "name": "unknown word",
+      "phrase": "absurd avoid scissors notaword gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "normalized": "absurd avoid scissors notaword gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond"
+    },
+    {
+      "name": "23 words",
+      "phrase": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady"
+    },
+    {
+      "name": "25 words",
+      "phrase": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond abandon",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond abandon"
+    },
+    {
+      "name": "empty",
+      "phrase": "",
+      "normalized": ""
+    },
+    {
+      "name": "only spaces",
+      "phrase": "   ",
+      "normalized": ""
+    },
+    {
+      "name": "only commas",
+      "phrase": ",,,",
+      "normalized": " "
+    },
+    {
+      "name": "leading comma",
+      "phrase": ",absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "normalized": " absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "vertical tab",
+      "phrase": "absurd\u000bavoid\u000bscissors\u000banxiety\u000bgather\u000blottery\u000bcategory\u000bdoor\u000barmy\u000bhalf\u000blong\u000bcage\u000bbachelor\u000banother\u000bexpect\u000bpeople\u000bblade\u000bschool\u000beducate\u000bcurtain\u000bscrub\u000bmonitor\u000blady\u000bbeyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "form feed",
+      "phrase": "absurd\favoid\fscissors\fanxiety\fgather\flottery\fcategory\fdoor\farmy\fhalf\flong\fcage\fbachelor\fanother\fexpect\fpeople\fblade\fschool\feducate\fcurtain\fscrub\fmonitor\flady\fbeyond",
+      "normalized": "absurd avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "entropy": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    },
+    {
+      "name": "zero width space",
+      "phrase": "absurd​avoid​scissors​anxiety​gather​lottery​category​door​army​half​long​cage​bachelor​another​expect​people​blade​school​educate​curtain​scrub​monitor​lady​beyond",
+      "normalized": "absurd​avoid​scissors​anxiety​gather​lottery​category​door​army​half​long​cage​bachelor​another​expect​people​blade​school​educate​curtain​scrub​monitor​lady​beyond"
+    },
+    {
+      "name": "accent",
+      "phrase": "absurd́ avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond",
+      "normalized": "absurd́ avoid scissors anxiety gather lottery category door army half long cage bachelor another expect people blade school educate curtain scrub monitor lady beyond"
+    }
+  ],
+  "note": "Generated by tools/interop/java/AppVectorGen.java in icebridge-rs from FrostWire's relay classes. Do not edit by hand."
+}

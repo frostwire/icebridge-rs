@@ -60,6 +60,18 @@ impl Identity {
         &self.public
     }
 
+    /// The 32-byte seed the key was derived from. Treat it as a secret: it is the identity (the
+    /// seed phrase is these bytes in words).
+    ///
+    /// ```
+    /// use icebridge::identity::Identity;
+    /// assert_eq!(Identity::from_seed(&[5; 32]).seed(), [5; 32]);
+    /// ```
+    #[must_use]
+    pub fn seed(&self) -> [u8; 32] {
+        self.key.to_bytes()
+    }
+
     /// The 20-byte DHT node id, `SHA-1(public)`.
     ///
     /// ```

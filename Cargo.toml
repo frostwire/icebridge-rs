@@ -30,6 +30,7 @@ missing_panics_doc = "warn"
 missing_safety_doc = "warn"
 
 [dependencies]
+curve25519-dalek = { version = "4", default-features = false }
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "zeroize", "batch"] }
 getrandom = "0.3"
 sha1 = "0.10"
