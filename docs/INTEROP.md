@@ -99,3 +99,42 @@ works unchanged against `icebridge-relay run --control 127.0.0.1:6891`. Differen
 * The API refuses to bind a public address unless `--control-public` is passed.
 * `deliver_local` messages (the client registered at the node's own address) reach the client's
   `/poll` queue only after `POST /consumer` (the Java client does that on `register`).
+
+## What libtorrent's uTP does (the reference for the receiver design)
+
+Read in `src/utp_stream.cpp` of the copy vendored in `~/workspace/rlibtorrent/vendor/libtorrent`
+(commit `2fdc87690`). It is the mature answer to the same problem, on a transport that has the
+fields rUDP v2 lacks:
+
+* **Reorder buffer.** An out-of-order data packet is stored (payload only) in `m_inbuf`, a ring
+  indexed by sequence number, unless it was already delivered or is already held, or the advertised
+  receive window would be exceeded. Packets further ahead of `m_ack_nr` than
+  `max(16, receive_buffer_capacity / 1100)` packets are dropped as an attack or a broken
+  connection. When the missing packet arrives, the buffered run is delivered and `m_ack_nr`
+  jumps past it. The Rust node does the same, bounded by rUDP's 32-packet send window (Java never
+  has more in flight), and the packets it keeps have already passed signature verification.
+* **Selective ACK.** Every ACK sent while `m_inbuf` is non-empty carries an extension header: a
+  bitmask, one bit per sequence number after the cumulative ack, set for each packet held in the
+  reorder buffer (`write_sack`, sized to fit the MTU).
+* **Fast resend.** The sender reads the bitmask (`parse_sack`) and counts acked packets beyond the
+  first unacked one. Only when more than `dup_ack_limit = 3` packets past a hole are acknowledged
+  is the hole resent at once (once per packet, tracked by `m_fast_resend_seq_nr`), and the window
+  is cut once per loss event. Plain duplicate cumulative acks also count (each acked packet in a
+  SACK counts as a duplicate).
+* **Timeout.** The retransmission timeout is `max(min_timeout, rtt_mean + 2 * rtt_deviation)`,
+  doubled by one second per consecutive timeout (capped at 60 s), not a fixed schedule.
+
+What this means here:
+
+* The receiver half (buffer within a bounded window, deliver the run when the gap closes) is what
+  the Rust node does, and it needs no wire change. It is the part that fixes the Java-to-Rust
+  numbers in `docs/PERFORMANCE.md`.
+* The sender half cannot be borrowed on the current wire. rUDP v2 acknowledgements are cumulative
+  only: there is no selective-ack field, so a sender cannot learn that packets after a hole
+  arrived, and Java receivers never send duplicate acks for out-of-order data. A sender's only
+  signals are the cumulative ack and the timer.
+* A selective-ack extension (the uTP bitmask) plus fast resend on three packets past a hole, and an
+  RTT-based timeout, are the right content for a future rUDP v3 (already listed as an open decision
+  in `docs/ROADMAP.md`). Against Java peers the Rust sender keeps Java's fixed 500 ms schedule, as
+  decided; an RTT-based timeout is the one sender-side change that stays wire-compatible and would
+  help Rust-to-Java loss recovery, for a non-default profile.
