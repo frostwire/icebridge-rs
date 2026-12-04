@@ -13,9 +13,9 @@ MentisNet.
 
 **Status.** The transport, the application protocols, identity and discovery work and interoperate
 with FrostWire's Java implementation in both directions; the node runs as `icebridge-relay`. What
-is verified against Java, and what is not, is in [`docs/INTEROP.md`](docs/INTEROP.md); measurements
-are in [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md); what is left is in
-[`docs/ROADMAP.md`](docs/ROADMAP.md).
+is verified against Java, and what is not, is in [`docs/INTEROP.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/INTEROP.md); measurements
+are in [`docs/PERFORMANCE.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/PERFORMANCE.md); what is left is in
+[`docs/ROADMAP.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/ROADMAP.md).
 
 | Module | What it is |
 |---|---|
@@ -56,7 +56,7 @@ run, fuzzes every target (30 s on pushes, 300 s nightly), publishes Criterion me
 docs with warnings as errors, and proves compatibility with the Java implementation: vectors
 generated from the Java code, and end-to-end scenarios between a Rust node and a Java node. Every
 public item is documented like a manual page with a runnable example, enforced by the build. The
-working rules and the shared Rust skills are in [`AGENTS.md`](AGENTS.md) and [`skills/`](skills/README.md).
+working rules and the shared Rust skills are in [`AGENTS.md`](https://github.com/frostwire/icebridge-rs/blob/main/AGENTS.md) and [`skills/`](https://github.com/frostwire/icebridge-rs/blob/main/skills/README.md).
 
 ## License
 
