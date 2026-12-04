@@ -1,0 +1,362 @@
+//! A UDP driver for the sans-IO [`Node`]: one thread, one socket, no polling.
+//!
+//! The thread blocks in `recv_from` with a read timeout equal to the node's next deadline, so a node
+//! with nothing to retransmit sleeps until a datagram or a command arrives. Commands from other
+//! threads travel over a channel and wake the thread with a one-byte datagram to its own socket.
+//!
+//! ```no_run
+//! use icebridge::identity::Identity;
+//! use icebridge::node::Config;
+//! use icebridge::runtime::{spawn, App};
+//!
+//! struct Print;
+//! impl App for Print {
+//!     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
+//!         println!("{} bytes from {:02x}…", payload.len(), source[0]);
+//!         true
+//!     }
+//! }
+//! let handle = spawn(
+//!     Identity::from_seed(&[7; 32]),
+//!     Config::default(),
+//!     "0.0.0.0:6889".parse()?,
+//!     Print,
+//! )?;
+//! println!("listening on {}", handle.local_addr());
+//! handle.shutdown();
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+use crate::host::Host;
+use crate::identity::Identity;
+use crate::node::{Config, Node, ProbeState};
+use crate::registry::PeerRecord;
+use std::io;
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The application behind the node: receives payloads from authenticated peers.
+///
+/// ```
+/// use icebridge::runtime::App;
+/// struct Drop_;
+/// impl App for Drop_ {
+///     fn on_message(&mut self, _source: &[u8; 32], _payload: &[u8]) -> bool {
+///         false // refuse: the sender will retransmit
+///     }
+/// }
+/// let mut app = Drop_;
+/// assert!(!app.on_message(&[0; 32], b"x"));
+/// assert!(!app.deliver_local(&[0; 32], &[1; 32], b"x")); // the default refuses
+/// ```
+pub trait App: Send + 'static {
+    /// A payload arrived from `source`. Return true to accept (and so acknowledge) it.
+    fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool;
+
+    /// A payload for a client that polls this node. The default refuses.
+    fn deliver_local(&mut self, _target: &[u8; 32], _source: &[u8; 32], _payload: &[u8]) -> bool {
+        false
+    }
+}
+
+/// A command for the driver thread.
+enum Command {
+    /// Send a payload to a peer.
+    Deliver([u8; 32], Vec<u8>, Sender<bool>),
+    /// Probe an address.
+    Probe(SocketAddr, bool, Sender<ProbeState>),
+    /// Add a peer to the registry.
+    Register(PeerRecord, Sender<bool>),
+    /// Stop.
+    Shutdown,
+}
+
+/// A handle to a running node. Dropping it shuts the node down.
+///
+/// ```
+/// use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+/// struct N;
+/// impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+/// let handle = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+/// assert_ne!(handle.local_addr().port(), 0);
+/// drop(handle); // stops the thread
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct Handle {
+    /// Commands to the thread.
+    tx: Sender<Command>,
+    /// The bound address, used to wake the thread.
+    addr: SocketAddr,
+    /// The node's key.
+    public: [u8; 32],
+    /// The thread.
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    /// The address the socket is bound to.
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// assert_eq!(h.local_addr().ip().to_string(), "127.0.0.1");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The node's public key.
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// assert_eq!(h.public(), Identity::from_seed(&[1; 32]).public());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn public(&self) -> &[u8; 32] {
+        &self.public
+    }
+
+    /// Wake the thread: a one-byte datagram the node discards.
+    fn wake(&self) {
+        // A wildcard bind is reached through loopback of the same family.
+        let target = if self.addr.ip().is_unspecified() {
+            let ip: std::net::IpAddr = if self.addr.is_ipv4() {
+                [127, 0, 0, 1].into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            };
+            SocketAddr::new(ip, self.addr.port())
+        } else {
+            self.addr
+        };
+        let local: SocketAddr = if target.is_ipv4() {
+            ([127, 0, 0, 1], 0).into()
+        } else {
+            (std::net::Ipv6Addr::LOCALHOST, 0).into()
+        };
+        if let Ok(s) = UdpSocket::bind(local) {
+            let _ = s.send_to(&[0], target);
+        }
+    }
+
+    /// Run a command and wait for its answer; `None` when the thread is gone.
+    fn call<T>(&self, make: impl FnOnce(Sender<T>) -> Command) -> Option<T> {
+        let (tx, rx) = channel();
+        self.tx.send(make(tx)).ok()?;
+        self.wake();
+        rx.recv().ok()
+    }
+
+    /// Send `payload` to the peer `target`; see [`Node::deliver`].
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// assert!(!h.deliver([9; 32], b"nobody knows this peer".to_vec()));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn deliver(&self, target: [u8; 32], payload: Vec<u8>) -> bool {
+        self.call(|r| Command::Deliver(target, payload, r))
+            .unwrap_or(false)
+    }
+
+    /// Probe an `ip:port` for its identity; see [`Node::probe`].
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::{Config, ProbeState}, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// let state = h.probe("127.0.0.1:9".parse().expect("addr"), false);
+    /// assert_eq!(state, ProbeState::Pending);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn probe(&self, address: SocketAddr, cancel: bool) -> ProbeState {
+        self.call(|r| Command::Probe(address, cancel, r))
+            .unwrap_or(ProbeState::None)
+    }
+
+    /// Add a peer to the registry.
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}, registry::{PeerRecord, Role}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// let rec = PeerRecord::new([2; 32], "10.0.0.2".into(), 6889, Role::Both, 0, None);
+    /// assert!(h.register(rec));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn register(&self, record: PeerRecord) -> bool {
+        self.call(|r| Command::Register(record, r)).unwrap_or(false)
+    }
+
+    /// Stop the thread and wait for it.
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// h.shutdown();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    /// Ask the thread to stop and join it.
+    fn stop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            let _ = self.tx.send(Command::Shutdown);
+            self.wake();
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The host the driver gives the node: real clocks, OS randomness, the UDP socket.
+struct UdpHost<'a, A: App> {
+    /// The socket.
+    socket: &'a UdpSocket,
+    /// Monotonic origin.
+    start: Instant,
+    /// The application.
+    app: &'a mut A,
+}
+
+impl<A: App> Host for UdpHost<'_, A> {
+    fn now_ns(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    fn wall_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn fill_random(&mut self, buf: &mut [u8]) {
+        // A failing OS RNG leaves zeros; the handshake then fails closed (connection ids of zero
+        // are never used and nonces repeat), so keep going rather than panic.
+        if getrandom::fill(buf).is_err() {
+            buf.fill(0);
+        }
+    }
+
+    fn transmit(&mut self, to: SocketAddr, datagram: &[u8]) {
+        // UDP is lossy by contract: a failed send is a lost datagram, and rUDP retransmits.
+        let _ = self.socket.send_to(datagram, to);
+    }
+
+    fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
+        self.app.on_message(source, payload)
+    }
+
+    fn deliver_local(&mut self, target: &[u8; 32], source: &[u8; 32], payload: &[u8]) -> bool {
+        self.app.deliver_local(target, source, payload)
+    }
+}
+
+/// Bind `bind`, start the driver thread and return its handle.
+///
+/// # Errors
+///
+/// Any error from binding the socket or spawning the thread.
+///
+/// ```
+/// use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+/// struct N;
+/// impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+/// // Port 0 asks the OS for a free port; the node learns the bound address.
+/// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+/// assert_ne!(h.local_addr().port(), 0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn spawn<A: App>(
+    identity: Identity,
+    mut config: Config,
+    bind: SocketAddr,
+    app: A,
+) -> io::Result<Handle> {
+    let socket = UdpSocket::bind(bind)?;
+    let addr = socket.local_addr()?;
+    config.local_addr = Some(addr);
+    let public = *identity.public();
+    let (tx, rx) = channel();
+    let thread = std::thread::Builder::new()
+        .name("icebridge-node".into())
+        .spawn(move || run(Node::new(identity, config), &socket, &rx, app))?;
+    Ok(Handle {
+        tx,
+        addr,
+        public,
+        thread: Some(thread),
+    })
+}
+
+/// The driver loop.
+fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut app: A) {
+    let start = Instant::now();
+    let mut buf = vec![0u8; 65_535];
+    loop {
+        // Sleep until the node's next deadline, or indefinitely without one.
+        let now = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let timeout = node
+            .next_deadline_ns()
+            .map(|d| Duration::from_nanos(d.saturating_sub(now)).max(Duration::from_micros(100)));
+        let _ = socket.set_read_timeout(timeout);
+        let mut host = UdpHost {
+            socket,
+            start,
+            app: &mut app,
+        };
+        match socket.recv_from(&mut buf) {
+            Ok((n, from)) => {
+                if n > 1 {
+                    node.on_datagram(&mut host, from, &buf[..n]);
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => {}
+        }
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                Command::Shutdown => {
+                    node.shutdown();
+                    return;
+                }
+                Command::Deliver(t, p, reply) => {
+                    let _ = reply.send(node.deliver(&mut host, &t, &p));
+                }
+                Command::Probe(a, c, reply) => {
+                    let _ = reply.send(node.probe(&mut host, a, c));
+                }
+                Command::Register(r, reply) => {
+                    let now = host.wall_ms();
+                    let _ = reply.send(node.registry_mut().register(r, now));
+                }
+            }
+        }
+        node.on_timeout(&mut host);
+    }
+}

@@ -16,6 +16,7 @@
 //!
 //! * [`identity`]: Ed25519 identities and parsed peer keys.
 //! * [`node`]: the session state machine, driven through a [`host::Host`].
+//! * [`runtime`]: a one-thread UDP driver.
 //! * [`limiter`], [`registry`]: admission control and the peer table.
 //! * [`auth`]: the handshake bodies and per-packet signatures.
 //!
@@ -25,8 +26,10 @@ pub mod auth;
 pub mod host;
 pub mod identity;
 pub mod limiter;
+pub mod miner;
 pub mod node;
 pub mod registry;
+pub mod runtime;
 mod session;
 #[doc(hidden)]
 pub mod testing;
