@@ -68,11 +68,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Interop scenarios
+        # A pipe hides the exit status of its first command, so the status is taken from PIPESTATUS
+        # (the job used to be green while a scenario failed), and the Java child's log is kept.
+        shell: bash
+        env:
+          ICEBRIDGE_JAVA_STDERR: '1'
         run: |
+          set +e
           tools/interop/run.sh frostwire 2>&1 | tee interop.log
+          status=${PIPESTATUS[0]}
           {
             echo "### Interop with the Java implementation"
             echo '```'
             grep -E "^test |test result|shim " interop.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
