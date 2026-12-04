@@ -36,10 +36,6 @@ jobs:
             frostwire/desktop/gradle/wrapper/gradle-wrapper.properties
       - name: Regenerate the vectors from the Java code and compare
         run: |
-          if [ ! -x tools/interop/regenerate_vectors.sh ]; then
-            echo "Vector generator not wired yet." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           # Maven Central rate-limits CI runners (HTTP 429); retry the generation only. The
           # comparison below is never retried.
           for attempt in 1 2 3; do
@@ -73,8 +69,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Interop scenarios
         run: |
-          if [ ! -x tools/interop/run.sh ]; then
-            echo "No interop scenarios yet: they arrive with the session state machine." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          tools/interop/run.sh frostwire | tee -a "$GITHUB_STEP_SUMMARY"
+          tools/interop/run.sh frostwire 2>&1 | tee interop.log
+          {
+            echo "### Interop with the Java implementation"
+            echo '```'
+            grep -E "^test |test result|shim " interop.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
