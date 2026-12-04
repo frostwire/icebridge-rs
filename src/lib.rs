@@ -14,6 +14,11 @@
 //! * [`wire`]: the byte formats (rUDP packet, relay frame, IBP1 envelope, NODE_META, fragment
 //!   reassembly). Decoders borrow the input and never allocate.
 //!
+//! * [`identity`]: Ed25519 identities and parsed peer keys.
+//! * [`auth`]: the handshake bodies and per-packet signatures.
+//!
 //! See `docs/ROADMAP.md` for what is still to come.
 
+pub mod auth;
+pub mod identity;
 pub mod wire;
