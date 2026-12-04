@@ -12,6 +12,10 @@ if [ -f fuzz/Cargo.toml ]; then
   cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 fi
 cargo test
+# the DHT rendezvous is an optional feature: lint it, run its network test and its examples
+cargo clippy --all-targets --features dht -- -D warnings
+cargo test --features dht --test test_dht
+cargo test --features dht --doc dht
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 python3 -m unittest discover -s tests/tools
 # Coverage is measured once there is code to measure (more than the crate root).

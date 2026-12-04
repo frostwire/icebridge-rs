@@ -106,6 +106,9 @@ public final class AppVectorGen {
     Map<String, Object> metadata = MetadataVectors.generate();
     metadata.put("note", NOTE);
     Files.writeString(out.resolve("app_metadata.json"), PRETTY.toJson(metadata) + "\n");
+    Map<String, Object> discovery = DiscoveryVectors.generate();
+    discovery.put("note", NOTE);
+    Files.writeString(out.resolve("discovery.json"), PRETTY.toJson(discovery) + "\n");
     Map<String, Object> bip39 = Bip39Vectors.generate();
     bip39.put("note", NOTE);
     Files.writeString(out.resolve("bip39.json"), PRETTY.toJson(bip39) + "\n");

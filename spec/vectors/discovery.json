@@ -1,0 +1,518 @@
+{
+  "area": "discovery",
+  "lan": {
+    "encode": [
+      {
+        "port": 1,
+        "hex": "46574942312031"
+      },
+      {
+        "port": 80,
+        "hex": "4657494231203830"
+      },
+      {
+        "port": 6889,
+        "hex": "46574942312036383839"
+      },
+      {
+        "port": 65535,
+        "hex": "4657494231203635353335"
+      }
+    ],
+    "decode": [
+      {
+        "hex": "46574942312036383839",
+        "port": 6889
+      },
+      {
+        "hex": "4657494231203030303830",
+        "port": 80
+      },
+      {
+        "hex": "46574942312030",
+        "port": -1
+      },
+      {
+        "hex": "4657494231203635353335",
+        "port": 65535
+      },
+      {
+        "hex": "4657494231203635353336",
+        "port": -1
+      },
+      {
+        "hex": "465749423120393939393939",
+        "port": -1
+      },
+      {
+        "hex": "465749423120",
+        "port": -1
+      },
+      {
+        "hex": "4657494231",
+        "port": -1
+      },
+      {
+        "hex": "465749423120203830",
+        "port": -1
+      },
+      {
+        "hex": "465749423120383020",
+        "port": -1
+      },
+      {
+        "hex": "4657494231203878",
+        "port": -1
+      },
+      {
+        "hex": "4657494231202d35",
+        "port": -1
+      },
+      {
+        "hex": "4657494231202b35",
+        "port": -1
+      },
+      {
+        "hex": "6677696231203830",
+        "port": -1
+      },
+      {
+        "hex": "4657494232203830",
+        "port": -1
+      },
+      {
+        "hex": "48454c4c4f203830",
+        "port": -1
+      },
+      {
+        "hex": "",
+        "port": -1
+      },
+      {
+        "hex": "465749423120d9a3d9a4",
+        "port": -1
+      },
+      {
+        "hex": "4657494231203132333435",
+        "port": 12345
+      },
+      {
+        "hex": "465749423120313233343536",
+        "port": -1
+      },
+      {
+        "hex": "46574942312038302020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020",
+        "port": -1
+      },
+      {
+        "hex": "3131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131",
+        "port": -1
+      }
+    ],
+    "private": [
+      {
+        "address": "10.0.0.1",
+        "private": true
+      },
+      {
+        "address": "10.255.255.255",
+        "private": true
+      },
+      {
+        "address": "172.15.255.255",
+        "private": false
+      },
+      {
+        "address": "172.16.0.0",
+        "private": true
+      },
+      {
+        "address": "172.31.255.255",
+        "private": true
+      },
+      {
+        "address": "172.32.0.0",
+        "private": false
+      },
+      {
+        "address": "192.168.0.1",
+        "private": true
+      },
+      {
+        "address": "192.167.1.1",
+        "private": false
+      },
+      {
+        "address": "169.254.1.1",
+        "private": false
+      },
+      {
+        "address": "127.0.0.1",
+        "private": false
+      },
+      {
+        "address": "8.8.8.8",
+        "private": false
+      },
+      {
+        "address": "100.64.0.1",
+        "private": false
+      },
+      {
+        "address": "0.0.0.0",
+        "private": false
+      },
+      {
+        "address": "224.0.0.1",
+        "private": false
+      },
+      {
+        "address": "::1",
+        "private": false
+      },
+      {
+        "address": "fd00::1",
+        "private": false
+      },
+      {
+        "address": "fe80::1",
+        "private": false
+      },
+      {
+        "address": "::ffff:10.0.0.1",
+        "private": true
+      }
+    ]
+  },
+  "hostcache": {
+    "parse": [
+      {
+        "text": "# IceBridge host cache\nvirginia1.frostwire.com:6889,BOTH,1700000000000,0\n10.0.0.2:6889,CLIENT,0,3\n",
+        "entries": [
+          {
+            "host": "virginia1.frostwire.com",
+            "port": 6889,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1700000000000,
+            "failures": 0
+          },
+          {
+            "host": "10.0.0.2",
+            "port": 6889,
+            "role": "CLIENT",
+            "has_role": true,
+            "last_success": 0,
+            "failures": 3
+          }
+        ]
+      },
+      {
+        "text": "a.example:1,,5,0\n",
+        "entries": [
+          {
+            "host": "a.example",
+            "port": 1,
+            "role": "",
+            "has_role": false,
+            "last_success": 5,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "a.example:1\n",
+        "entries": []
+      },
+      {
+        "text": "a.example:1,FORWARDER\n",
+        "entries": [
+          {
+            "host": "a.example",
+            "port": 1,
+            "role": "FORWARDER",
+            "has_role": true,
+            "last_success": 0,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "  spaced.example : 6889 , BOTH , 12 , 2 \n",
+        "entries": [
+          {
+            "host": "spaced.example",
+            "port": 6889,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 12,
+            "failures": 2
+          }
+        ]
+      },
+      {
+        "text": "[2001:db8::1]:6889,BOTH,7,1\n",
+        "entries": [
+          {
+            "host": "[2001:db8::1]",
+            "port": 6889,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 7,
+            "failures": 1
+          }
+        ]
+      },
+      {
+        "text": "ipv6-bare:::1:6889,BOTH,7,1\n",
+        "entries": [
+          {
+            "host": "ipv6-bare:::1",
+            "port": 6889,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 7,
+            "failures": 1
+          }
+        ]
+      },
+      {
+        "text": ":6889,BOTH,1,1\nnocolon,BOTH,1,1\nbad:port,BOTH,1,1\nok:80,BOTH,x,y\n",
+        "entries": [
+          {
+            "host": "ok",
+            "port": 80,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 0,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "a:80,BOTH,1,-5\n",
+        "entries": [
+          {
+            "host": "a",
+            "port": 80,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "a:80,BOTH,9223372036854775807,2147483647\n",
+        "entries": [
+          {
+            "host": "a",
+            "port": 80,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 9223372036854775807,
+            "failures": 2147483647
+          }
+        ]
+      },
+      {
+        "text": "a:80,BOTH,99999999999999999999,0\n",
+        "entries": [
+          {
+            "host": "a",
+            "port": 80,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 0,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "# only a comment\n\n\n   \n",
+        "entries": []
+      },
+      {
+        "text": "dup:1,BOTH,1,0\ndup:1,CLIENT,2,0\n",
+        "entries": [
+          {
+            "host": "dup",
+            "port": 1,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1,
+            "failures": 0
+          },
+          {
+            "host": "dup",
+            "port": 1,
+            "role": "CLIENT",
+            "has_role": true,
+            "last_success": 2,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "a:0,BOTH,1,0\nb:-1,BOTH,1,0\nc:99999,BOTH,1,0\n",
+        "entries": [
+          {
+            "host": "a",
+            "port": 0,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1,
+            "failures": 0
+          },
+          {
+            "host": "b",
+            "port": -1,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1,
+            "failures": 0
+          },
+          {
+            "host": "c",
+            "port": 99999,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "a:80,BOTH,1,0,extra,fields\n",
+        "entries": [
+          {
+            "host": "a",
+            "port": 80,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1,
+            "failures": 0
+          }
+        ]
+      },
+      {
+        "text": "a:80,BOTH,1,0\r\nb:81,CLIENT,2,0\r\n",
+        "entries": [
+          {
+            "host": "a",
+            "port": 80,
+            "role": "BOTH",
+            "has_role": true,
+            "last_success": 1,
+            "failures": 0
+          },
+          {
+            "host": "b",
+            "port": 81,
+            "role": "CLIENT",
+            "has_role": true,
+            "last_success": 2,
+            "failures": 0
+          }
+        ]
+      }
+    ],
+    "steps": [
+      "add a.example 6889 BOTH",
+      "add b.example 6889 ",
+      "add a.example 6889 CLIENT",
+      "add a.example 6889 ",
+      "fail a.example 6889",
+      "fail a.example 6889",
+      "fail a.example 6889",
+      "fail a.example 6889",
+      "fail a.example 6889",
+      "fail a.example 6889",
+      "fail b.example 1",
+      "add c.example 70 FORWARDER",
+      "add  0 BOTH",
+      "add d.example 0 BOTH",
+      "add d.example -1 BOTH",
+      "fail b.example 6889"
+    ],
+    "results": [
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      false
+    ],
+    "saved": "# IceBridge host cache - host:port,ROLE,lastSuccessfulPingMs,consecutiveFailures\nb.example:6889,,0,1\nc.example:70,FORWARDER,0,0\n",
+    "max_failures": 5
+  },
+  "topics": {
+    "topics": [
+      {
+        "topic": "frostwire-peers-v1",
+        "sha1": "5e7d9baf693a90e2b02d126b23fdbf23926cf88f"
+      },
+      {
+        "topic": "frostwire-relays-v1",
+        "sha1": "28f76105801c0cb8dcccf5b2e83badc9d65fc277"
+      },
+      {
+        "topic": "frostwire-bootstrap-v1",
+        "sha1": "bf9f9c1d6ba04db30860d0f6e63df55e65aaa6fd"
+      },
+      {
+        "topic": "x",
+        "sha1": "11f6ad8ec52a2984abaafd7c3b516503785c2072"
+      }
+    ],
+    "heartbeats": [
+      {
+        "epoch_ms": 0,
+        "topic": "frostwire-heartbeat-v1-0",
+        "sha1": "b3866c8c56b48b02cbeab2fd7655d994a3b358d7"
+      },
+      {
+        "epoch_ms": 3599999,
+        "topic": "frostwire-heartbeat-v1-0",
+        "sha1": "b3866c8c56b48b02cbeab2fd7655d994a3b358d7"
+      },
+      {
+        "epoch_ms": 3600000,
+        "topic": "frostwire-heartbeat-v1-1",
+        "sha1": "846bfa7efeff7da7bd875634d81c176b92ea6bdb"
+      },
+      {
+        "epoch_ms": 1764806400000,
+        "topic": "frostwire-heartbeat-v1-490224",
+        "sha1": "7bb185636acd2c8772a45f114c1dbd69b573f167"
+      },
+      {
+        "epoch_ms": 1764809999999,
+        "topic": "frostwire-heartbeat-v1-490224",
+        "sha1": "7bb185636acd2c8772a45f114c1dbd69b573f167"
+      },
+      {
+        "epoch_ms": -1,
+        "topic": "frostwire-heartbeat-v1--1",
+        "sha1": "1e97df6de692b584dbc4aec4b45a89159d333f28"
+      },
+      {
+        "epoch_ms": -3600001,
+        "topic": "frostwire-heartbeat-v1--2",
+        "sha1": "be5defa9d36bb3266d45d1e8e2094308916a0332"
+      }
+    ],
+    "salt": "frostwire-identity-v1"
+  },
+  "note": "Generated by tools/interop/java/AppVectorGen.java in icebridge-rs from FrostWire's relay classes. Do not edit by hand."
+}

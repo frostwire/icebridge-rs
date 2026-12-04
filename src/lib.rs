@@ -27,15 +27,20 @@ pub mod auth;
 pub mod b64;
 pub mod bencode;
 pub mod bip39;
+#[cfg(feature = "dht")]
+pub mod dht;
 pub mod host;
+pub mod hostcache;
 pub mod identity;
 pub mod identity_file;
 pub mod identity_record;
 pub mod json;
+pub mod lan;
 pub mod limiter;
 pub mod miner;
 pub mod node;
 pub mod registry;
+pub mod rendezvous;
 pub mod runtime;
 mod session;
 #[doc(hidden)]
