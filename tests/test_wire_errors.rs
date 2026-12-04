@@ -143,3 +143,24 @@ fn test_node_meta_with_the_top_bit_set_is_invalid_like_java_negative_longs() {
     assert_eq!(decode(&encode(u64::MAX)), None);
     assert_eq!(decode(&encode((1 << 63) - 1)), Some((1 << 63) - 1));
 }
+
+#[test]
+fn test_verify_batch_refuses_malformed_batches() {
+    use icebridge::identity::{verify_batch, Identity, PeerKey, MAX_BATCH};
+    let id = Identity::from_seed(&[1; 32]);
+    let key = PeerKey::new(id.public()).expect("key");
+    let sig = id.sign(b"m");
+    let msg: &[u8] = b"m";
+    assert!(!verify_batch(&[], &[], &[]));
+    assert!(!verify_batch(&[msg], &[sig, sig], &[&key]));
+    assert!(!verify_batch(&[msg], &[sig], &[&key, &key]));
+    let many = vec![msg; MAX_BATCH + 1];
+    let sigs = vec![sig; MAX_BATCH + 1];
+    let keys = vec![&key; MAX_BATCH + 1];
+    assert!(!verify_batch(&many, &sigs, &keys));
+    assert!(verify_batch(
+        &many[..MAX_BATCH],
+        &sigs[..MAX_BATCH],
+        &keys[..MAX_BATCH]
+    ));
+}

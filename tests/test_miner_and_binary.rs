@@ -180,3 +180,79 @@ fn test_binary_reports_failures_with_status_one() {
     assert_eq!(status.code(), Some(1));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+const LOAD: &str = env!("CARGO_BIN_EXE_icebridge-load");
+
+fn fixture(name: &str) -> String {
+    format!("{}/tests/fixtures/{name}.seed", env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn test_load_generator_drives_a_relay_and_reports_completion() {
+    let mut relay = Command::new(BIN)
+        .args([
+            "run",
+            "--log-messages",
+            "--bind",
+            "127.0.0.1:0",
+            "--seed",
+            &fixture("rust-peer"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start relay");
+    let mut line = String::new();
+    BufReader::new(relay.stdout.take().expect("stdout"))
+        .read_line(&mut line)
+        .expect("READY");
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let target = format!("127.0.0.1:{}", parts[2]);
+    // Paced, then unpaced.
+    for extra in [vec!["--rate", "5000"], vec![]] {
+        let out = Command::new(LOAD)
+            .args([
+                "--seed",
+                &fixture("rust-peer-b"),
+                "--target",
+                &target,
+                "--target-pub",
+                parts[1],
+            ])
+            .args(["--messages", "60", "--size", "40", "--difficulty", "20"])
+            .args(&extra)
+            .output()
+            .expect("run load");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(
+            text.contains("messages=60") && text.contains("complete=true"),
+            "{text}"
+        );
+    }
+    drop(relay.stdin.take());
+    assert!(relay.wait().expect("exit").success());
+}
+
+#[test]
+fn test_load_generator_rejects_bad_usage() {
+    let status = Command::new(LOAD)
+        .stderr(Stdio::null())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(2));
+    let status = Command::new(LOAD)
+        .args([
+            "--seed",
+            &fixture("rust-peer-b"),
+            "--target",
+            "127.0.0.1:9",
+            "--target-pub",
+            "zz",
+        ])
+        .stderr(Stdio::null())
+        .status()
+        .expect("run");
+    assert_eq!(status.code(), Some(2));
+}

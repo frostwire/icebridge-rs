@@ -452,6 +452,19 @@ impl Node {
         self.sessions.len()
     }
 
+    /// Packets queued for retransmission across all sessions (handshake packets included).
+    ///
+    /// ```
+    /// use icebridge::identity::Identity;
+    /// use icebridge::node::{Config, Node};
+    /// let node = Node::new(Identity::from_seed(&[1; 32]), Config::default());
+    /// assert_eq!(node.pending_packets(), 0);
+    /// ```
+    #[must_use]
+    pub fn pending_packets(&self) -> usize {
+        self.totals.packets
+    }
+
     /// Counters so far.
     ///
     /// ```

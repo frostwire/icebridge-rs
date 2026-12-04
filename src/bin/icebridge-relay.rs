@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! icebridge-relay mine --bits 20 --out identity.seed
-//! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 [--relay-profile]
+//! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 [--relay-profile] [--log-messages]
 //! ```
 //!
 //! The identity file holds the 32-byte Ed25519 seed as 64 hex characters. `run` prints
@@ -35,12 +35,17 @@ fn unhex_seed(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Logs deliveries to stderr.
-struct Logger;
+/// Counts deliveries, and logs each to stderr when asked.
+struct Logger {
+    /// Log one line per message.
+    verbose: bool,
+}
 
 impl App for Logger {
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
-        eprintln!("message from {} ({} bytes)", hex(source), payload.len());
+        if self.verbose {
+            eprintln!("message from {} ({} bytes)", hex(source), payload.len());
+        }
         true
     }
 }
@@ -53,84 +58,91 @@ fn flag(args: &[String], name: &str) -> Option<String> {
         .cloned()
 }
 
+/// Why the program stops.
+enum Failure {
+    /// Bad command line: exit status 2.
+    Usage(&'static str),
+    /// The work failed: exit status 1.
+    Runtime(String),
+}
+
+/// `mine --bits N --out FILE`: mine an identity and write its seed.
+fn mine_command(args: &[String]) -> Result<(), Failure> {
+    let bits: u32 = flag(args, "--bits")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let out = flag(args, "--out").ok_or(Failure::Usage(
+        "usage: icebridge-relay mine --bits N --out FILE",
+    ))?;
+    let mut start = [0u8; 32];
+    getrandom::fill(&mut start).map_err(|e| Failure::Runtime(format!("no OS randomness: {e}")))?;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let seed = mine(bits, threads, &start)
+        .ok_or_else(|| Failure::Runtime(format!("cannot mine {bits} bits")))?;
+    std::fs::write(&out, format!("{}\n", hex(&seed)))
+        .map_err(|e| Failure::Runtime(format!("cannot write {out}: {e}")))?;
+    println!("{}", hex(Identity::from_seed(&seed).public()));
+    Ok(())
+}
+
+/// `run --seed FILE ...`: run a node until stdin closes.
+fn run_command(args: &[String]) -> Result<(), Failure> {
+    let seed = flag(args, "--seed")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| unhex_seed(&t))
+        .ok_or(Failure::Usage("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages]"))?;
+    let bind = flag(args, "--bind")
+        .and_then(|v| v.parse::<SocketAddr>().ok())
+        .unwrap_or_else(|| ([0, 0, 0, 0], 6889).into());
+    let mut cfg = Config {
+        identity_difficulty: flag(args, "--difficulty")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20),
+        ..Config::default()
+    };
+    if args.iter().any(|a| a == "--relay-profile") {
+        // A relay that carries traffic: batched cumulative acknowledgements and signature
+        // verification, a global packet budget far above the Java node's 2000 per second.
+        cfg.ack_policy = AckPolicy::Delayed {
+            every: 8,
+            max_delay_ms: 5,
+        };
+        cfg.batch_verify = true;
+        cfg.packet_rate_global = 500_000.0;
+        cfg.max_sessions = 4096;
+    }
+    let verbose = args.iter().any(|a| a == "--log-messages");
+    let h = spawn(Identity::from_seed(&seed), cfg, bind, Logger { verbose })
+        .map_err(|e| Failure::Runtime(format!("cannot start: {e}")))?;
+    println!("READY {} {}", hex(h.public()), h.local_addr().port());
+    // Run until stdin closes (a supervisor or a test harness owns the process).
+    let mut sink = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut sink);
+    let (m, _) = h.stats();
+    eprintln!(
+        "packets in {} out {} bytes in {} out {}",
+        m.packets_in, m.packets_out, m.bytes_in, m.bytes_out
+    );
+    h.shutdown();
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("mine") => {
-            let bits: u32 = flag(&args, "--bits")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(20);
-            let Some(out) = flag(&args, "--out") else {
-                eprintln!("usage: icebridge-relay mine --bits N --out FILE");
-                return ExitCode::from(2);
-            };
-            let mut start = [0u8; 32];
-            if getrandom::fill(&mut start).is_err() {
-                eprintln!("no OS randomness");
-                return ExitCode::FAILURE;
-            }
-            let threads = std::thread::available_parallelism().map_or(1, usize::from);
-            match mine(bits, threads, &start) {
-                Some(seed) => match std::fs::write(&out, format!("{}\n", hex(&seed))) {
-                    Ok(()) => {
-                        println!("{}", hex(Identity::from_seed(&seed).public()));
-                        ExitCode::SUCCESS
-                    }
-                    Err(e) => {
-                        eprintln!("cannot write {out}: {e}");
-                        ExitCode::FAILURE
-                    }
-                },
-                None => ExitCode::FAILURE,
-            }
-        }
-        Some("run") => {
-            let Some(seed) = flag(&args, "--seed")
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|t| unhex_seed(&t))
-            else {
-                eprintln!("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N]");
-                return ExitCode::from(2);
-            };
-            let bind: SocketAddr = flag(&args, "--bind")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 6889)));
-            let mut cfg = Config {
-                identity_difficulty: flag(&args, "--difficulty")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(20),
-                ..Config::default()
-            };
-            if args.iter().any(|a| a == "--relay-profile") {
-                // A relay that carries traffic: batched cumulative acknowledgements, a global
-                // packet budget far above the Java node's 2000 per second, more sessions.
-                cfg.ack_policy = AckPolicy::Delayed {
-                    every: 8,
-                    max_delay_ms: 5,
-                };
-                cfg.batch_verify = true;
-                cfg.packet_rate_global = 500_000.0;
-                cfg.max_sessions = 4096;
-            }
-            let id = Identity::from_seed(&seed);
-            match spawn(id, cfg, bind, Logger) {
-                Ok(h) => {
-                    println!("READY {} {}", hex(h.public()), h.local_addr().port());
-                    // Run until stdin closes (a supervisor or a test harness owns the process).
-                    let mut sink = Vec::new();
-                    let _ = std::io::stdin().read_to_end(&mut sink);
-                    h.shutdown();
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("cannot start: {e}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
-        _ => {
-            eprintln!("usage: icebridge-relay mine|run ...");
+    let result = match args.first().map(String::as_str) {
+        Some("mine") => mine_command(&args),
+        Some("run") => run_command(&args),
+        _ => Err(Failure::Usage("usage: icebridge-relay mine|run ...")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Usage(text)) => {
+            eprintln!("{text}");
             ExitCode::from(2)
+        }
+        Err(Failure::Runtime(why)) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
         }
     }
 }

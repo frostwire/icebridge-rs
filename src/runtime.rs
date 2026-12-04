@@ -29,7 +29,7 @@
 
 use crate::host::Host;
 use crate::identity::Identity;
-use crate::node::{Config, Datagram, Node, ProbeState};
+use crate::node::{Config, Datagram, Metrics, Node, ProbeState};
 use crate::registry::PeerRecord;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -72,6 +72,8 @@ enum Command {
     Probe(SocketAddr, bool, Sender<ProbeState>),
     /// Add a peer to the registry.
     Register(PeerRecord, Sender<bool>),
+    /// Read counters.
+    Stats(Sender<(Metrics, usize)>),
     /// Stop.
     Shutdown,
 }
@@ -204,6 +206,21 @@ impl Handle {
         self.call(|r| Command::Register(record, r)).unwrap_or(false)
     }
 
+    /// The node's counters and the number of packets still awaiting acknowledgement.
+    ///
+    /// ```
+    /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}};
+    /// # struct N; impl App for N { fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true } }
+    /// let h = spawn(Identity::from_seed(&[1; 32]), Config::default(), "127.0.0.1:0".parse()?, N)?;
+    /// let (metrics, pending) = h.stats();
+    /// assert_eq!((metrics.packets_in, pending), (0, 0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn stats(&self) -> (Metrics, usize) {
+        self.call(Command::Stats).unwrap_or_default()
+    }
+
     /// Stop the thread and wait for it.
     ///
     /// ```
@@ -318,13 +335,26 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
     let start = Instant::now();
     // One reusable receive buffer per datagram of a burst; a valid rUDP packet is under 1200 bytes.
     let mut arena = vec![[0u8; 2048]; MAX_BURST];
+    // Syscalls cost more than a signature check at low load, so skip the ones that cannot pay off:
+    // the read timeout is only reset when it changes by a millisecond or more, and a burst is only
+    // drained when the previous datagram arrived within 300 microseconds.
+    let mut timeout_set: Option<Option<Duration>> = None;
+    let mut last_rx: Option<Instant> = None;
     loop {
         // Sleep until the node's next deadline, or indefinitely without one.
         let now = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let timeout = node
             .next_deadline_ns()
             .map(|d| Duration::from_nanos(d.saturating_sub(now)).max(Duration::from_micros(100)));
-        let _ = socket.set_read_timeout(timeout);
+        let unchanged = match (timeout_set, timeout) {
+            (Some(None), None) => true,
+            (Some(Some(a)), Some(b)) => a.abs_diff(b) < Duration::from_millis(1),
+            _ => false,
+        };
+        if !unchanged {
+            let _ = socket.set_read_timeout(timeout);
+            timeout_set = Some(timeout);
+        }
         let mut host = UdpHost {
             socket,
             start,
@@ -333,9 +363,11 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
         if let Ok((n, from)) = socket.recv_from(&mut arena[0]) {
             let mut got = [(from, n); MAX_BURST];
             let mut count = 1;
+            let busy = last_rx.is_some_and(|t| t.elapsed() < Duration::from_micros(300));
+            last_rx = Some(Instant::now());
             // Drain the burst without sleeping: one switch to non-blocking mode per burst, not per
             // datagram. The node then verifies the burst together and acknowledges it once.
-            if socket.set_nonblocking(true).is_ok() {
+            if busy && socket.set_nonblocking(true).is_ok() {
                 while count < MAX_BURST {
                     let Ok((n, from)) = socket.recv_from(&mut arena[count]) else {
                         break;
@@ -366,6 +398,9 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
                 }
                 Command::Probe(a, c, reply) => {
                     let _ = reply.send(node.probe(&mut host, a, c));
+                }
+                Command::Stats(reply) => {
+                    let _ = reply.send((node.metrics(), node.pending_packets()));
                 }
                 Command::Register(r, reply) => {
                     let now = host.wall_ms();
