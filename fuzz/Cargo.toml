@@ -1,0 +1,35 @@
+[package]
+name = "icebridge-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+icebridge = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "wire_packet"
+path = "fuzz_targets/wire_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_relay_mesh"
+path = "fuzz_targets/wire_relay_mesh.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_fragment"
+path = "fuzz_targets/wire_fragment.rs"
+test = false
+doc = false
+bench = false

@@ -36,6 +36,13 @@ jobs:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
+      - name: Replay the committed corpus (every input, once, deterministic)
+        run: |
+          if [ -f fuzz/Cargo.toml ]; then
+            for t in $(cargo fuzz list); do
+              cargo fuzz run "$t" "fuzz/corpus/$t" -- -runs=0 -timeout=30
+            done
+          fi
       - name: Fuzz (30 s per target on pushes, 300 s nightly or as asked)
         run: |
           if [ ! -f fuzz/Cargo.toml ]; then
