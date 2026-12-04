@@ -2,17 +2,19 @@
 // production classes (RudpServer + RudpSessionManager + PeerRegistry) exactly as IceBridgeServer
 // does, minus HTTP, DHT and discovery. Nothing here changes the FrostWire checkout.
 //
-//   args:   <seed-hex> <host> <port>
+//   args:   <seed-hex> <host> <port> [quiet]   (quiet: count messages, print no RECV lines)
 //   stdout: READY <pub-hex> <port>
 //           RECV <source-pub-hex> <payload-hex>        (one per delivered message)
 //           OK | ERR <why>                             (answer to register)
 //           SEND true|false                            (answer to send)
 //           PROBE NONE|PENDING|ESTABLISHED [pub-hex]   (answer to probe)
 //           SESSIONS <n>                               (answer to sessions)
+//           STATS received=<n>                         (answer to stats)
 //   stdin:  register <pub-hex> <host> <port> <FORWARDER|CLIENT|BOTH>
 //           send <target-pub-hex> <payload-hex>
 //           probe <host> <port> [cancel]
 //           sessions
+//           stats
 //           quit
 package icebridge.interop;
 
@@ -26,9 +28,11 @@ import com.frostwire.search.relay.icebridge.udp.RudpSessionManager;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.HexFormat;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class JavaPeer {
   private static final HexFormat HEX = HexFormat.of();
+  private static final AtomicLong RECEIVED = new AtomicLong();
 
   private JavaPeer() {}
 
@@ -40,6 +44,7 @@ public final class JavaPeer {
             .rudpPort(Integer.parseInt(args[2]))
             .role(IceBridgeConfig.Role.BOTH)
             .build();
+    boolean quiet = args.length > 3 && args[3].equals("quiet");
     PeerRegistry registry = new PeerRegistry(config);
     IceBridgeMetrics metrics = new IceBridgeMetrics();
     RudpSessionManager manager =
@@ -48,6 +53,10 @@ public final class JavaPeer {
             registry,
             metrics,
             (sourcePub, payload) -> {
+              RECEIVED.incrementAndGet();
+              if (quiet) {
+                return;
+              }
               synchronized (System.out) {
                 System.out.println("RECV " + HEX.formatHex(sourcePub) + " " + HEX.formatHex(payload));
                 System.out.flush();
@@ -90,6 +99,9 @@ public final class JavaPeer {
           }
         case "sessions":
           out("SESSIONS " + manager.sessionCount());
+          break;
+        case "stats":
+          out("STATS received=" + RECEIVED.get());
           break;
         case "quit":
           server.close();

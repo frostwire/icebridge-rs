@@ -4,22 +4,23 @@ Each step ends when the module reproduces the Java test vectors (`spec/vectors`)
 fuzz target has run clean, every public item has a documented example, and the CI pipelines
 (coverage floor, benchmarks, interop) are green.
 
-1. **Vectors and spec audit.** *Done for the codecs:* vectors for the packet header, relay frame,
+1. **Vectors and spec audit (done).** *Done for the codecs:* vectors for the packet header, relay frame,
    IBP1 envelope, NODE_META and fragment reassembly are in `spec/vectors`, generated and guarded by
-   a Java test; the white paper was verified against the code and fixed. *Still to come:*
-   handshake, protection and identity-record vectors (they need deterministic keys).
-2. **Codecs.** rUDP packet header and types, handshake payloads, fragment and relay frames, the
+   a Java test; the white paper was verified against the code and fixed. Handshake,
+   protection and identity vectors are generated from the Java classes too
+   (`tools/interop/java/AuthVectorGen.java`); identity-record vectors are still to come.
+2. **Codecs (done for the transport).** rUDP packet header and types, handshake payloads, fragment and relay frames, the
    IBP1 envelope, canonical bencode, identity records.
-3. **Authentication.** Ed25519 identity from a seed, BIP39 seed phrase, handshake signatures,
+3. **Authentication (done; BIP39 and identity records still to come).** Ed25519 identity from a seed, BIP39 seed phrase, handshake signatures,
    per-packet protection with the transcript hash.
-4. **Session state machine (sans-IO).** Handshake, in-order reliability with the 32-packet window
+4. **Session state machine (sans-IO) (done).** Handshake, in-order reliability with the 32-packet window
    and the retransmission schedule, fragmentation and reassembly, path challenges, admission
    control, simultaneous open.
 5. **Mesh.** Relay frames and flooding, topology and peer registry, application services on the
    IBP1 protocol IDs.
 6. **Discovery.** BEP 44 identity records and BEP 5 topics over
    [`cloudllm-dht`](https://github.com/CloudLLM-ai/cloudllm-dht), host cache, LAN beacon.
-7. **Interop.** A Rust node and a Java node exchanging searches in both directions.
+7. **Interop (transport done, see docs/INTEROP.md).** A Rust node and a Java node exchanging searches in both directions.
 8. **Bindings.** JNI for FrostWire for Android; a daemon for MentisChat and MentisNet.
 
 Open decisions: the encrypted transport for a future rUDP v3 (QUIC or a Noise-style handshake on
