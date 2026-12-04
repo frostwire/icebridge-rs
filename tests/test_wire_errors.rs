@@ -68,3 +68,78 @@ fn test_reassembler_default_is_empty_and_rejects_oversize_assembly() {
     assert!(r.completed(&9).is_none());
     assert!(!r.has_expired(0, |k| *k == 9));
 }
+
+#[test]
+fn test_auth_rejects_malformed_inputs_without_panicking() {
+    use icebridge::auth::{
+        build_ack, build_hello, intended_for, protect, unprotect, verify_ack, verify_hello_at,
+        verify_hello_signature, PacketMeta, ProtectError,
+    };
+    use icebridge::identity::{Identity, PeerKey};
+    let a = Identity::from_seed(&[1; 32]);
+    let b = Identity::from_seed(&[2; 32]);
+    let hello = build_hello(&a, 9, Some(b.public()), &[3; 32], 100);
+    let ack = build_ack(&b, 9, &hello, &[4; 32]).expect("ack");
+    // Lengths off by one in either direction.
+    assert!(!verify_hello_at(9, &hello[..167], 100));
+    assert!(!verify_hello_signature(9, &[0u8; 169]));
+    assert!(!intended_for(&hello[..100], b.public()));
+    assert!(!verify_ack(9, &hello[..100], &ack));
+    assert!(!verify_ack(9, &hello, &ack[..191]));
+    assert!(build_ack(&b, 9, &hello[..5], &[0; 32]).is_none());
+    // A HELLO whose public key is not on the curve cannot verify.
+    let mut off_curve = hello;
+    off_curve[..32].fill(0);
+    off_curve[0] = 2;
+    assert!(!verify_hello_signature(9, &off_curve));
+    // Protection limits and their messages.
+    let meta = PacketMeta {
+        ty: PacketType::Data,
+        cid: 1,
+        sequence: 1,
+        ack_through: 0,
+    };
+    let t = [0u8; 32];
+    assert_eq!(
+        protect(&a, b.public(), &t, &meta, &[0u8; 1100], &mut [0u8; 2000]),
+        Err(ProtectError::TooLarge)
+    );
+    assert_eq!(
+        protect(&a, b.public(), &t, &meta, b"x", &mut [0u8; 10]),
+        Err(ProtectError::BufferTooSmall)
+    );
+    assert_ne!(
+        ProtectError::TooLarge.to_string(),
+        ProtectError::BufferTooSmall.to_string()
+    );
+    let key = PeerKey::new(a.public()).expect("key");
+    assert!(unprotect(&key, a.public(), b.public(), &t, &meta, &[0u8; 1153 + 64]).is_none());
+}
+
+#[test]
+fn test_host_default_local_delivery_refuses() {
+    use icebridge::host::Host;
+    use icebridge::testing::RecordingHost;
+    let mut h = RecordingHost::default();
+    assert!(!h.deliver_local(&[0; 32], &[1; 32], b"x"));
+}
+
+#[test]
+fn test_session_exhaustion_and_registry_edges() {
+    use icebridge::registry::{PeerRecord, PeerRegistry, Role};
+    let mut zero = PeerRecord::new([1; 32], "10.0.0.1".into(), 1, Role::Both, 0, None);
+    zero.rudp_port = 0;
+    assert_eq!(zero.socket_addr(), None);
+    let mut r = PeerRegistry::new(4, 10.0);
+    r.learn_observed_endpoint([1; 32], "10.0.0.1", 1, 0);
+    r.learn_observed_endpoint([1; 32], "10.0.0.2", 1, 1);
+    assert_eq!(r.expected_peer(&"10.0.0.1:1".parse().expect("addr")), None);
+}
+
+#[test]
+fn test_node_meta_with_the_top_bit_set_is_invalid_like_java_negative_longs() {
+    use icebridge::wire::node_meta::{decode, encode};
+    assert_eq!(decode(&encode(1 << 63)), None);
+    assert_eq!(decode(&encode(u64::MAX)), None);
+    assert_eq!(decode(&encode((1 << 63) - 1)), Some((1 << 63) - 1));
+}
