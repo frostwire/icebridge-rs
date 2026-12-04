@@ -95,12 +95,38 @@ bounded here by the three load generators and the machine, not by the relay. It 
   retransmission round, so the buffer also shortens loss recovery for packets behind the hole.
 * `Ed25519` verification is 22 us on this machine; nothing else in the packet path is above 15 ns.
 
+## Profile of the relay under load (macOS `sample`)
+
+Relay profile (`--relay-profile`), three `icebridge-load` clients sending 100-byte messages as fast
+as acknowledged (about 9 000 messages per second in all), `sample <pid> 5` of the relay process
+(1 ms interval, 5 s). The node thread, by top-of-stack function:
+
+| Where the node thread's samples sit | Samples | Share |
+|---|---:|---:|
+| `recvfrom` (the blocking wait for the next datagram, and its syscall cost) | 1 997 | 56.6 % |
+| `sendto` (one syscall per acknowledgement; `send_ack` accounts for 461 of the 961) | 961 | 27.2 % |
+| `curve25519-dalek` field and scalar arithmetic, SHA-512, merlin and keccak (batch verification, signing acks) | about 530 | 15.0 % |
+| everything else (memmove, parsing, timers) | under 20 | 0.6 % |
+
+So even with batched verification and delayed acknowledgements, the node thread spends about twice
+as long in `sendto` as in all the cryptography, and the blocking `recvfrom` share is mostly idle
+time between bursts. Syscalls, not signatures, are what is left to remove, which supports
+`sendmmsg` (several acknowledgements to different sessions in one syscall) and `recvmmsg` (a whole
+burst in one syscall instead of one non-blocking `recv_from` per datagram).
+
 ## Not done yet
 
-`recvmmsg` / `sendmmsg` on Linux and a thread-per-core worker model with sharded session tables are
-not implemented: the driver is one thread per socket and drains bursts with plain `recv_from`.
-The per-session cost does not depend on the number of sessions, so sharding is straightforward, but
-it is untested and unmeasured. No profile (perf, flamegraph, samply) has been taken yet.
+* `recvmmsg` / `sendmmsg`: **not implemented, deliberately.** They exist on Linux only (macOS has
+  no public equivalent), this crate forbids `unsafe` (so the call would come through a dependency
+  such as `nix`, Linux only), and the profile above is from macOS: the gain on Linux, where those
+  syscalls are the cheap ones, has not been measured. Do it when a Linux run of
+  `tools/bench/compare.py` shows `sendto`/`recvfrom` above the crypto share, and keep it behind
+  `cfg(target_os = "linux")` with the portable loop as the fallback.
+* A thread-per-core worker model with sharded session tables is not implemented. The per-session
+  cost does not depend on the number of sessions, so sharding is straightforward, but it is
+  untested and unmeasured; with one thread the relay profile does about 85 000 packets per second
+  of CPU capacity (see the table above), far above what the three load generators offered here.
+* No flamegraph (`perf`, `samply`) was taken; `sample` is what the build host has.
 
 ## Reproduce
 

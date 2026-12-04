@@ -29,6 +29,10 @@ jobs:
           fi
           cargo bench 2>&1 | tee bench.txt
           python3 tools/bench_summary.py target/criterion >> "$GITHUB_STEP_SUMMARY"
+          # Warn (never fail) when a benchmark is well above the committed baseline; refresh the
+          # baseline from this run's artifact with tools/bench_compare.py --write.
+          python3 tools/bench_compare.py target/criterion | tee compare.txt >> "$GITHUB_STEP_SUMMARY"
+          grep '^::warning' compare.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

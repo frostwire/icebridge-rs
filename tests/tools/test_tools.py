@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import check_doc_examples  # noqa: E402
+import bench_compare  # noqa: E402
 import coverage_summary  # noqa: E402
 
 
@@ -84,6 +85,44 @@ class DocExamples(unittest.TestCase):
     def test_methods_enums_traits_and_aliases_are_checked(self):
         found = self.scan("impl X {\n    pub fn m(&self) {}\n}\npub enum E {}\npub trait T {}\npub type A = u8;\n")
         self.assertEqual(["m", "E", "T", "A"], [name for _, _, name in found])
+
+
+class BenchCompare(unittest.TestCase):
+    def criterion(self, medians):
+        root = tempfile.mkdtemp()
+        for name, nanos in medians.items():
+            path = Path(root, *name.split("/"), "new")
+            path.mkdir(parents=True)
+            (path / "estimates.json").write_text(json.dumps({"median": {"point_estimate": nanos}}))
+        return root
+
+    def test_reads_medians_by_benchmark_name(self):
+        root = self.criterion({"codec/decode": 2.0, "node/data": 1000.0})
+        self.assertEqual({"codec/decode": 2.0, "node/data": 1000.0}, bench_compare.read_medians(root))
+
+    def test_flags_slow_benchmarks_with_a_wider_margin_for_fast_ones(self):
+        baseline = {"slow": 1000.0, "fast": 10.0, "gone": 5.0}
+        current = {"slow": 1400.0, "fast": 15.0, "new": 3.0}
+        flagged = [name for name, *_ in bench_compare.regressions(current, baseline)]
+        self.assertEqual(["slow"], flagged)  # +40 % of a slow one; +50 % of a fast one is noise
+        current["fast"] = 17.0
+        self.assertIn("fast", [name for name, *_ in bench_compare.regressions(current, baseline)])
+
+    def test_renders_a_table_and_annotations(self):
+        table, notes = bench_compare.render({"a": 2000.0, "b": 10.0, "c": 7.0}, {"a": 1000.0, "b": 10.0})
+        self.assertIn("**regressed**", table)
+        self.assertIn("(new)", table)
+        self.assertEqual(1, len(notes))
+        self.assertTrue(notes[0].startswith("::warning title=Benchmark regression::a "))
+
+    def test_writes_and_compares_a_baseline(self):
+        root = self.criterion({"x/y": 100.0})
+        baseline = Path(tempfile.mkdtemp(), "sub", "baseline.json")
+        self.assertEqual(0, bench_compare.main([root, "--write", "--baseline", str(baseline)]))
+        self.assertEqual({"x/y": 100.0}, json.loads(baseline.read_text()))
+        self.assertEqual(0, bench_compare.main([root, "--baseline", str(baseline)]))
+        self.assertEqual(0, bench_compare.main([root, "--baseline", str(baseline) + ".missing"]))
+        self.assertEqual(2, bench_compare.main([]))
 
 
 if __name__ == "__main__":
