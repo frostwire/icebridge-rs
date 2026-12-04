@@ -15,10 +15,19 @@
 //!   reassembly). Decoders borrow the input and never allocate.
 //!
 //! * [`identity`]: Ed25519 identities and parsed peer keys.
+//! * [`node`]: the session state machine, driven through a [`host::Host`].
+//! * [`limiter`], [`registry`]: admission control and the peer table.
 //! * [`auth`]: the handshake bodies and per-packet signatures.
 //!
 //! See `docs/ROADMAP.md` for what is still to come.
 
 pub mod auth;
+pub mod host;
 pub mod identity;
+pub mod limiter;
+pub mod node;
+pub mod registry;
+mod session;
+#[doc(hidden)]
+pub mod testing;
 pub mod wire;
