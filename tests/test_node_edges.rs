@@ -196,5 +196,20 @@ fn test_session_cap_stops_dials_probes_and_sends() {
         ProbeState::None
     );
     assert!(!sim.with(a, |n, h| n.send_data(h, second, b"x")));
+    assert!(!sim.with(a, |n, h| n.send_data(h, first, b""))); // empty payloads are refused
     assert!(!sim.with(a, |n, h| n.send_relay(h, second, &[1; 32], b"x", 1)));
+}
+
+#[test]
+fn test_queue_byte_budget_refuses_before_the_packet_budget() {
+    let mut sim = Sim::new(73);
+    let a = sim.add(1, easy());
+    let ghost = addr(90, 6889);
+    // 140 KB is 137 fragments: three of them would be 411 packets (under the 512 packet cap) but
+    // over the one MiB retained-bytes cap of a session, which counts plain and signed copies.
+    let big = vec![5u8; 140_000];
+    let accepted = (0..4)
+        .filter(|_| sim.with(a, |n, h| n.send_data(h, ghost, &big)))
+        .count();
+    assert!((1..4).contains(&accepted), "accepted {accepted}");
 }
