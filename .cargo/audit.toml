@@ -1,5 +1,5 @@
 [advisories]
-# curve25519-dalek 4.1.3, AVX-512 backend only (needs nightly rustc and avx512ifma at runtime); this crate
-# builds on stable and uses the serial backend. frostwire-dht ignores it for the same reason. Remove the
-# day a release past the advisory exists and we upgrade.
+# curve25519-dalek 4.1.3, AVX-512 backend only (needs nightly rustc and avx512ifma at runtime). It is only in
+# the tree through frostwire-dht 0.1.0 (feature `dht`); this crate uses curve25519-dalek 5.1.0, which fixes it.
+# Remove the day a frostwire-dht release built on curve25519-dalek 5 is published and we depend on it.
 ignore = ["RUSTSEC-2026-0620"]
