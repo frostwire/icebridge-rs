@@ -20,13 +20,13 @@ jobs:
     name: vectors equal the Java output
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: frostwire/frostwire
           ref: ${{ env.FROSTWIRE_REF }}
           path: frostwire
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '27'
@@ -51,13 +51,13 @@ jobs:
     name: Rust node and Java node talk to each other
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: frostwire/frostwire
           ref: ${{ env.FROSTWIRE_REF }}
           path: frostwire
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '27'

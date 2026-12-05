@@ -6,13 +6,14 @@
 
 #![allow(missing_docs, clippy::missing_docs_in_private_items)] // benchmark helpers and criterion_group!
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
+use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use icebridge::auth::{self, PacketMeta};
 use icebridge::host::Host;
 use icebridge::identity::{Identity, PeerKey};
 use icebridge::node::{AckPolicy, Config, Datagram, Node};
 use icebridge::wire::packet::{self, PacketType, PacketView};
 use icebridge::wire::relay::{self, RelayView};
+use std::hint::black_box;
 use std::net::SocketAddr;
 
 /// A host that discards everything and accepts every message.

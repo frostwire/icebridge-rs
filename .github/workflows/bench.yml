@@ -18,7 +18,7 @@ jobs:
     name: Criterion
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run the benchmarks
@@ -33,7 +33,7 @@ jobs:
           # baseline from this run's artifact with tools/bench_compare.py --write.
           python3 tools/bench_compare.py target/criterion | tee compare.txt >> "$GITHUB_STEP_SUMMARY"
           grep '^::warning' compare.txt || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: criterion-report
