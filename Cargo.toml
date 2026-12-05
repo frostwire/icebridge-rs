@@ -39,7 +39,7 @@ curve25519-dalek = { version = "5", default-features = false }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize", "batch"] }
 getrandom = "0.4"
 sha1 = "0.11"
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = { version = "0.6", features = ["all"] }
 sha2 = "0.11"
 
 # Rendezvous on the BitTorrent DHT (feature `dht`): the sans-IO Mainline DHT of frostwire-dht with its tokio
