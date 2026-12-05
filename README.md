@@ -1,5 +1,7 @@
 # icebridge-rs
 
+[![docs](https://docs.frostwire.com/badges/icebridge.svg)](https://docs.frostwire.com/icebridge/coverage/)
+
 IceBridge in Rust: an authenticated peer-to-peer service mesh over UDP, with rendezvous on the
 BitTorrent DHT.
 
@@ -51,7 +53,7 @@ FrostWire 7.1.x for desktop and 3.2.x for Android, byte for byte, before it chan
 
 ## Engineering
 
-Every commit passes `./tools/gates.sh`. CI shows a coverage table with per-file numbers on every
+Every commit passes `./tools/gates.sh`, which includes the dependency policy of `deny.toml` (`cargo deny`: advisories, licenses, sources; also run daily in CI), and Dependabot opens weekly update pull requests. CI shows a coverage table with per-file numbers on every
 run, fuzzes every target (30 s on pushes, 300 s nightly), publishes Criterion medians, builds the
 docs with warnings as errors, and proves compatibility with the Java implementation: vectors
 generated from the Java code, and end-to-end scenarios between a Rust node and a Java node. Every
@@ -61,3 +63,10 @@ working rules and the shared Rust skills are in [`AGENTS.md`](https://github.com
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Attribution
+
+The optional `dht` feature builds on [frostwire-dht](https://github.com/frostwire/frostwire-dht)
+(BSD-3-Clause), a Rust port of the Kademlia DHT of [libtorrent](https://github.com/arvidn/libtorrent)
+(BSD-3-Clause, Copyright (c) 2003-2022 Arvid Norberg and contributors). See [NOTICE](NOTICE).
+Documentation: [docs.frostwire.com/icebridge](https://docs.frostwire.com/icebridge/latest/).

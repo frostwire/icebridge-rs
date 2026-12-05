@@ -1,0 +1,12 @@
+icebridge-rs
+Copyright (c) 2026 FrostWire LLC, MIT License (see LICENSE).
+
+With the optional `dht` feature this crate depends on frostwire-dht
+(https://github.com/frostwire/frostwire-dht, BSD-3-Clause), the Mainline DHT as
+a sans-IO Rust library ported from libtorrent's Kademlia implementation
+(https://github.com/arvidn/libtorrent, BSD-3-Clause, Copyright (c) 2003-2022,
+Arvid Norberg and contributors). Binaries built with that feature include
+frostwire-dht, and so carry the BSD-3-Clause notices of frostwire-dht and
+libtorrent: the copyright notice, the list of conditions and the disclaimer.
+The full texts are in the frostwire-dht and libtorrent repositories and in the
+frostwire-dht crate on crates.io.
