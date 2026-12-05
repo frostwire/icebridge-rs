@@ -17,11 +17,6 @@ unmaintained = "all"
 # Each ignore carries the advisory ID and the reason it cannot hurt us. Remove
 # an entry the day the dependency is upgraded past the advisory.
 ignore = [
-    # curve25519-dalek 4.1.3 reaches us only through frostwire-dht 0.1.0 (feature `dht`, published on
-    # crates.io); this crate itself uses curve25519-dalek 5.1.0, which fixes it. The bug is in the AVX-512
-    # backend only (nightly rustc plus runtime avx512ifma); stable builds use the serial/AVX2 backends.
-    # Remove the day a frostwire-dht release built on curve25519-dalek 5 is published and we depend on it.
-    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, transitive via frostwire-dht 0.1.0; stable builds never use it" },
 ]
 
 [licenses]

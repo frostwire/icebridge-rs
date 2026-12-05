@@ -12,7 +12,7 @@ keywords = ["p2p", "udp", "bittorrent", "dht", "frostwire"]
 categories = ["network-programming", "cryptography"]
 # What a published crate needs to build and run its tests (the vectors and seed fixtures live in
 # spec/ and tests/); the fuzz workspace, shared skills and CI tooling stay in the repository.
-exclude = ["/fuzz", "/skills", "/AGENTS.md", "/tools", "/target", "/.github", "/.cargo", "/tests/tools", "/benches/baseline.json"]
+exclude = ["/fuzz", "/skills", "/AGENTS.md", "/tools", "/target", "/.github", "/tests/tools", "/benches/baseline.json"]
 
 [lib]
 name = "icebridge"
@@ -44,7 +44,7 @@ sha2 = "0.11"
 
 # Rendezvous on the BitTorrent DHT (feature `dht`): the sans-IO Mainline DHT of frostwire-dht with its tokio
 # driver. Off by default; the node itself needs neither tokio nor the DHT.
-frostwire-dht = { version = "0.1", features = ["tokio-driver"], optional = true }
+frostwire-dht = { version = "0.1.1", features = ["tokio-driver"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time"], optional = true }
 
 [features]
