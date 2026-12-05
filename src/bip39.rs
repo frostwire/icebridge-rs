@@ -104,7 +104,7 @@ fn extract_bits(data: &[u8], offset: usize, count: usize) -> usize {
 #[must_use]
 pub fn entropy_to_mnemonic(entropy: &[u8]) -> Option<String> {
     let bits = entropy.len() * 8;
-    if !(128..=256).contains(&bits) || bits % 32 != 0 {
+    if !(128..=256).contains(&bits) || !bits.is_multiple_of(32) {
         return None;
     }
     let count = (bits + bits / 32) / 11;

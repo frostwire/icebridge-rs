@@ -55,7 +55,7 @@ fn torrent(i: u8, name: &str) -> LocalTorrent {
         file_count: 1,
         publisher: [200; 32],
         publisher_node_id: Some([i; 20]),
-        matched_file: (i % 2 == 0).then(|| "inner/file.bin".to_string()),
+        matched_file: i.is_multiple_of(2).then(|| "inner/file.bin".to_string()),
     }
 }
 

@@ -1,8 +1,8 @@
 [package]
 name = "icebridge-rs"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "IceBridge in Rust: an authenticated peer-to-peer service mesh over UDP (rUDP v2) with search, catalog and metadata protocols and rendezvous on the BitTorrent DHT; interoperates with FrostWire's Java IceBridge"
 license = "MIT"
 repository = "https://github.com/frostwire/icebridge-rs"

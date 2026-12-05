@@ -400,7 +400,7 @@ fn or_expanded(small: &[u8], large: &mut [u8]) {
         }
         return;
     }
-    if large_bits < small_bits || large_bits % small_bits != 0 {
+    if large_bits < small_bits || !large_bits.is_multiple_of(small_bits) {
         return;
     }
     let factor = large_bits / small_bits;

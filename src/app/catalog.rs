@@ -319,7 +319,7 @@ pub fn build_page_json(
 ) -> String {
     let padded = {
         let mut n = crate::b64::encode(nonce);
-        while n.len() % 4 != 0 {
+        while !n.len().is_multiple_of(4) {
             n.push('=');
         }
         n

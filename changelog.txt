@@ -1,0 +1,37 @@
+0.0.2 (2026-12-05)
+
+  - fix: the declared minimum Rust version was wrong. The crate needs Rust 1.88
+    (sha2 0.11 requires it), not 1.85; rust-version now says 1.88.
+
+  - build(deps): the cryptographic stack moves to curve25519-dalek 5.1,
+    ed25519-dalek 3, sha1 and sha2 0.11, getrandom 0.4 (and socket2 0.6).
+    Identity, handshake and per-packet vectors from the Java implementation
+    reproduce unchanged, so keys, signatures and hashes are byte-identical.
+
+  - build(deps): the optional dht feature uses frostwire-dht 0.1.1, which is
+    built on curve25519-dalek 5 and so also fixes RUSTSEC-2026-0620 for this
+    crate's tree; the cargo-deny and cargo-audit ignores are gone.
+
+  - ci: cargo-deny policy, daily audit workflow and Dependabot; the interop job
+    now fails when an interop scenario fails (it used to report green); the
+    lossy-link scenario no longer depends on thread scheduling.
+
+  - docs: every README link works on crates.io (absolute GitHub URLs); NOTICE
+    added; changelog started.
+
+0.0.1 (2026-12-04)
+
+  - new: rUDP v2 transport and sans-IO session node that interoperate with
+    FrostWire's Java IceBridge (handshake, windows, retransmission, fragments,
+    relay frames, out-of-order buffering with cumulative acks).
+
+  - new: search, catalog browse, torrent metadata and keyword digest protocols,
+    a peer directory and a service that serves and issues them, verified against
+    vectors generated from the Java classes and live against Java's own client
+    and server classes.
+
+  - new: identity records (versions 1 to 4), BIP39 seed phrases, FrostWire's
+    identity.dat, LAN beacon, host cache file and DHT rendezvous (feature dht).
+
+  - new: icebridge-relay binary, load generator and the HTTP control API of the
+    Java daemon (FrostWire's IceBridgeClient works against it).
