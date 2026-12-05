@@ -67,7 +67,7 @@ jobs:
           python3 tools/coverage_summary.py "Coverage (src/)" coverage.json --fail-under-line "${COVERAGE_FLOOR:-95}" | tee -a "$GITHUB_STEP_SUMMARY"
         env:
           COVERAGE_FLOOR: '95'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage-html
