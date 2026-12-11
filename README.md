@@ -60,6 +60,12 @@ generated from the Java code, and end-to-end scenarios between a Rust node and a
 public item is documented like a manual page with a runnable example, enforced by the build. The
 working rules and the shared Rust skills are in [`AGENTS.md`](https://github.com/frostwire/icebridge-rs/blob/main/AGENTS.md) and [`skills/`](https://github.com/frostwire/icebridge-rs/blob/main/skills/README.md).
 
+The integer checks on packet fields (datagram length, fragment headers, reassembly size,
+sequence windows, ack verdicts) live in `src/kernels.rs` and are formally verified with
+[Anneal](https://github.com/google/anneal): `make verify` (x86-64 Linux, run by the `verify`
+workflow) checks a Lean proof of their exact results for every input. What is proven and what
+is not is in [`docs/verification.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/verification.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

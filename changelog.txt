@@ -1,3 +1,14 @@
+UNRELEASED
+
+  - verify: the integer checks on packet fields (datagram length, fragment
+    headers, reassembly size, sequence capacity and windows, ack verdict,
+    retained bytes) move to src/kernels.rs, unchanged, and are formally
+    verified with Anneal for every input; make verify and the verify
+    workflow check the proof (docs/verification.md).
+
+  - build(deps): serde 1.0.230 and serde_json 1.0.157 (RUSTSEC-2026-0649,
+    -0650, -0659; serde 1.0.229 was yanked).
+
 0.0.2 (2026-12-05)
 
   - fix: the declared minimum Rust version was wrong. The crate needs Rust 1.88
