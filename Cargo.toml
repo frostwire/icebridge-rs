@@ -12,7 +12,7 @@ keywords = ["p2p", "udp", "bittorrent", "dht", "frostwire"]
 categories = ["network-programming", "cryptography"]
 # What a published crate needs to build and run its tests (the vectors and seed fixtures live in
 # spec/ and tests/); the fuzz workspace, shared skills and CI tooling stay in the repository.
-exclude = ["/fuzz", "/skills", "/AGENTS.md", "/tools", "/target", "/.github", "/tests/tools", "/benches/baseline.json"]
+exclude = ["/fuzz", "/skills", "/AGENTS.md", "/tools", "/target", "/.github", "/tests/tools", "/benches/baseline.json", "/verify"]
 
 [lib]
 name = "icebridge"

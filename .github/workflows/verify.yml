@@ -1,0 +1,74 @@
+name: verify
+
+# Formal verification: Anneal checks the Lean proofs in verify/ against the
+# MIR of src/kernels.rs (docs/verification.md). `make verify` is the same
+# command. Anneal runs on x86-64 Linux only. The receipt and the captured
+# program are the artifact; the verdict card is the job summary.
+on:
+  push:
+    branches: [main, formal-verification]
+    paths:
+      - src/kernels.rs
+      - verify/**
+      - Makefile
+      - .github/workflows/verify.yml
+  pull_request:
+    paths:
+      - src/kernels.rs
+      - verify/**
+      - Makefile
+      - .github/workflows/verify.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  anneal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the pinned Anneal version
+        id: anneal
+        run: echo "version=$(sed -n 's/^ANNEAL_VERSION?=//p' Makefile)" >> "$GITHUB_OUTPUT"
+      # cargo-anneal itself, and the toolchain `cargo anneal setup` downloads
+      # (about 0.9 GB: the pinned rustc capture driver, Lean 4 and the
+      # prebuilt proof libraries), both keyed by the pinned version.
+      - name: Cache cargo-anneal
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-anneal
+          key: cargo-anneal-${{ steps.anneal.outputs.version }}
+      - name: Cache the Anneal toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/anneal
+          key: anneal-toolchain-${{ steps.anneal.outputs.version }}
+      - name: make verify
+        shell: bash
+        run: set -o pipefail; make verify 2>&1 | tee target-verify.log
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo '```'
+            tail -n 60 target-verify.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload receipt and artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: anneal-verification
+          path: |
+            target/anneal
+            target-verify.log
+          if-no-files-found: ignore

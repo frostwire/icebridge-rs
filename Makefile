@@ -1,0 +1,28 @@
+# Makefile for icebridge-rs. The commit gates live in tools/gates.sh; this adds formal verification.
+.PHONY: help gates verify
+
+default: help
+CARGO_CMD=/usr/bin/env cargo
+# Formal verification of src/kernels.rs (docs/verification.md): the pinned Anneal release, and where
+# the receipt and the captured MIR/Lean artifacts go.
+ANNEAL_VERSION?=0.2.0-alpha.17
+ANNEAL_OUT=target/anneal
+
+help: ## List the targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-8s %s\n", $$1, $$2}'
+
+gates: ## The commit gates (tools/gates.sh: fmt, clippy, tests, deny, docs, coverage)
+	./tools/gates.sh
+
+# Anneal checks the Lean proofs in verify/ against the MIR of src/kernels.rs. It runs on x86-64 Linux
+# only; cargo-anneal and its pinned toolchain (rustc capture, Lean 4) install on first use.
+verify: ## Formally verify src/kernels.rs with Anneal (x86-64 Linux; docs/verification.md)
+	@if [ "$$(uname -s)-$$(uname -m)" != "Linux-x86_64" ]; then \
+		echo "make verify: Anneal $(ANNEAL_VERSION) runs on x86-64 Linux only (CI runs verify.yml); see docs/verification.md"; \
+		exit 2; fi
+	@${CARGO_CMD} anneal --version 2>/dev/null | grep -qF "$(ANNEAL_VERSION)" || \
+		${CARGO_CMD} install --locked cargo-anneal@$(ANNEAL_VERSION)
+	${CARGO_CMD} anneal setup --clear-old </dev/null
+	mkdir -p $(ANNEAL_OUT)
+	${CARGO_CMD} anneal verify --request verify/request.json --receipt-out $(ANNEAL_OUT)/receipt.json \
+		--artifacts $(ANNEAL_OUT)/artifacts --overwrite-artifacts
