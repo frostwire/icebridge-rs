@@ -842,28 +842,8 @@ theorem isNextInOrder_proof : Spec.isNextInOrder Captured.program := by
 
 private def tree5 : SymPathTree :=
   (SymPathTree.splitBool
-      (SymBool.cmp BinOp.ge (SymScalar.var 1 IntWidth.i32 false) (SymScalar.var 0 IntWidth.i32 false))
-      (SymPathTree.splitBool
-        (SymBool.cmp BinOp.ge
-          (SymScalar.binOp BinOp.add
-            (SymScalar.binOp BinOp.add (SymScalar.var 1 IntWidth.i32 false)
-              (SymScalar.binOp BinOp.sub
-                (SymScalar.lit { width := IntWidth.i32, signed := false, bits := (BitVec.ofNat 128 4294967295) })
-                (SymScalar.var 0 IntWidth.i32 false)))
-            (SymScalar.lit { width := IntWidth.i32, signed := false, bits := (BitVec.ofNat 128 1) }))
-          (SymScalar.lit { width := IntWidth.i32, signed := false, bits := (BitVec.ofNat 128 2) }))
-        (SymPathTree.ret (SymVal.conc (Val.bool false)) [])
-        (SymPathTree.ret
-          (SymVal.bool
-            (SymBool.cmp BinOp.le
-              (SymScalar.binOp BinOp.add
-                (SymScalar.binOp BinOp.add (SymScalar.var 1 IntWidth.i32 false)
-                  (SymScalar.binOp BinOp.sub
-                    (SymScalar.lit { width := IntWidth.i32, signed := false, bits := (BitVec.ofNat 128 4294967295) })
-                    (SymScalar.var 0 IntWidth.i32 false)))
-                (SymScalar.lit { width := IntWidth.i32, signed := false, bits := (BitVec.ofNat 128 1) }))
-              (SymScalar.lit { width := IntWidth.i32, signed := false, bits := (BitVec.ofNat 128 32) })))
-          []))
+      (SymBool.cmp BinOp.gt (SymScalar.var 1 IntWidth.i32 false) (SymScalar.var 0 IntWidth.i32 false))
+      (SymPathTree.ret (SymVal.conc (Val.bool false)) [])
       (SymPathTree.splitBool
         (SymBool.cmp BinOp.ge
           (SymScalar.binOp BinOp.sub (SymScalar.var 1 IntWidth.i32 false) (SymScalar.var 0 IntWidth.i32 false))
@@ -884,7 +864,7 @@ syntax "rng5" : tactic
 set_option hygiene false in
 macro_rules | `(tactic| rng5) => `(tactic| first | decide |
   (simp (disch := rng5) only [InRange, modulus, SymScalar.width, SymScalar.signed,
-     s_mul, s_sub, s_add, D_cast, v0, v1, k0, k1, k2, k3]; omega))
+     s_mul, s_sub, s_add, D_cast, v0, v1, k0, k1]; omega))
 
 theorem isBufferable_proof : Spec.isBufferable Captured.program := by
   intro r s hr hs
@@ -898,13 +878,9 @@ theorem isBufferable_proof : Spec.isBufferable Captured.program := by
   have v1 : D env (.var 1 .i32 false) = decodeScalar ⟨.i32, false, s⟩ :=
     D_var (hEnv 1 (by simp only [List.length_cons, List.length_nil]; omega)) hs
   have r1 := decode_inRange .i32 false s
-  have k0 : D env (.lit ⟨.i32, false, BitVec.ofNat 128 1⟩) = 1 := by
+  have k0 : D env (.lit ⟨.i32, false, BitVec.ofNat 128 2⟩) = 2 := by
     rw [D_lit]; rfl
-  have k1 : D env (.lit ⟨.i32, false, BitVec.ofNat 128 2⟩) = 2 := by
-    rw [D_lit]; rfl
-  have k2 : D env (.lit ⟨.i32, false, BitVec.ofNat 128 32⟩) = 32 := by
-    rw [D_lit]; rfl
-  have k3 : D env (.lit ⟨.i32, false, BitVec.ofNat 128 4294967295⟩) = 4294967295 := by
+  have k1 : D env (.lit ⟨.i32, false, BitVec.ofNat 128 32⟩) = 32 := by
     rw [D_lit]; rfl
   simp only [InRange, modulus] at r0 r1
   simp only [Spec.U32, Spec.Usize,
@@ -913,7 +889,7 @@ theorem isBufferable_proof : Spec.isBufferable Captured.program := by
   simp (config := { contextual := true }) (disch := rng5) only [s_lt, s_gt, s_le, s_ge,
     s_eq, s_ne, s_mul, s_sub, s_add, D_cast, isInt_expr, isInt_conc, isBool_sym, isBool_conc,
     b_ne, b_eq, b_and, b_or, b_not, boolBeq_true, boolBeq_false, boolBeq_true', boolBeq_false',
-    condsHold_nil, v0, v1, k0, k1, k2, k3, decide_eq_false_iff_not, decide_eq_true_eq, true_and, and_true,
+    condsHold_nil, v0, v1, k0, k1, decide_eq_false_iff_not, decide_eq_true_eq, true_and, and_true,
     Bool.true_eq_false, Bool.false_eq_true, false_implies, true_implies, implies_true,
     true_or, false_or, or_true, or_false, false_and, and_false, not_true_eq_false,
     not_false_eq_true, true_iff, iff_true, false_iff, iff_false, Bool.not_true, Bool.not_false,
