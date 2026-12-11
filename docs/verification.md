@@ -34,22 +34,29 @@ value of every argument (every `u32`, `usize` and `bool`) and makes two promises
 | `assembled_fits` | `assembledFits` (line 66) | `bytes + chunk ≤ 256 KiB`, with no overflow for any `usize` |
 | `has_sequence_capacity` | `hasSequenceCapacity` (line 73) | `count ≥ 1` sequence numbers from `next ≠ 0` fit in `u32` |
 | `is_next_in_order` | `isNextInOrder` (line 80) | `sequence = received_through + 1`, never wrapping from `u32::MAX` |
-| `is_bufferable` | `isBufferable` (line 87) | the distance modulo 2^32 is 2..=32 |
+| `is_bufferable` | `isBufferable` (line 88) | `received_through + 2 ≤ sequence ≤ received_through + 32`, never across the wrap from `u32::MAX` |
 | `ack_verdict` | `ackVerdict` (line 96) | 0 when the ack is past what was sent, 1 when it is stale, 2 when it advances |
 | `retained_cost` | `retainedCost` (line 102) | `2 * (86 + len)`, saturating at `u64::MAX` |
 
 The checked claim is `Expected.claim`, Anneal's `CrateTheorem` for the captured crate
 and `Spec.specs`. The proof is `verify/Proof.lean`.
 
-## Finding (not changed)
+## Finding (fixed)
 
-`isBufferable` makes one behaviour explicit. Out-of-order buffering counts distance
-modulo 2^32, so with `received_through = u32::MAX - 1` a packet with sequence `1` is at
-distance 3 and gets buffered. `is_next_in_order` never advances past `u32::MAX`, so that
-packet can never be delivered. It only holds one of the 32 buffer slots until the
-session ends. This is the existing behaviour, not something the refactor introduced. The Java
-implementation decides rUDP semantics, so it is left as it is. Senders stop before the
-wrap (`has_sequence_capacity`), so only a misbehaving peer can reach it.
+`isBufferable` made one behaviour explicit. Out-of-order buffering counted distance
+modulo 2^32, so with `received_through = u32::MAX - 1` a packet with sequence `1` was at
+distance 3 and got buffered. `is_next_in_order` never advances past `u32::MAX`, so that
+packet could never be delivered and would hold one of the 32 buffer slots until the
+session ended.
+
+`is_bufferable` now uses the rule delivery can honour: `sequence` is 2 to 32 past
+`received_through` as plain integers, never across the wrap, so every bufferable
+sequence is reachable by `is_next_in_order`. The Java node agrees: it compares
+sequences unsigned, never accepts one past `0xFFFFFFFF` and has no reorder buffer, so
+the wire behaviour is unchanged. `Node` already answered a sequence at or behind
+`received_through` with a re-acknowledgement before it reached the buffer, so no peer
+could trigger this through the node; the kernel now enforces it on its own.
+`tests/test_kernels_sequence_wrap.rs` is the regression test.
 
 ## Running it
 

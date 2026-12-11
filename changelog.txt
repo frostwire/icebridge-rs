@@ -1,5 +1,12 @@
 UNRELEASED
 
+  - fix: the reorder buffer no longer accepts a sequence number across the
+    u32 wrap (for example 1 right after 4294967294). Such a packet could never
+    be delivered and would hold a buffer slot until the session ended. The
+    node already re-acknowledged these before buffering them, so peers saw no
+    difference; the check itself (is_bufferable, formally verified) now
+    refuses them too.
+
   - verify: the integer checks on packet fields (datagram length, fragment
     headers, reassembly size, sequence capacity and windows, ack verdict,
     retained bytes) move to src/kernels.rs, unchanged, and are formally
