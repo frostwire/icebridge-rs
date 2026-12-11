@@ -82,13 +82,13 @@ def isNextInOrder (p : Program) : Prop :=
     Returns p 4 [.scalar ⟨.i32, false, r⟩, .scalar ⟨.i32, false, s⟩]
       (IsBool (U32 s = U32 r + 1))
 
-/-- `is_bufferable(received_through, sequence)`: the distance from
-`received_through` to `sequence`, counted modulo 2^32, is 2 to 32. -/
+/-- `is_bufferable(received_through, sequence)`: `sequence` is 2 to 32 past
+`received_through` as plain integers, never across the wrap from `u32::MAX`
+to 0, so every bufferable sequence is reachable by `is_next_in_order`. -/
 def isBufferable (p : Program) : Prop :=
   ∀ r s, Canon .i32 r → Canon .i32 s →
     Returns p 5 [.scalar ⟨.i32, false, r⟩, .scalar ⟨.i32, false, s⟩]
-      (IsBool (2 ≤ (if U32 r ≤ U32 s then U32 s - U32 r else U32 s - U32 r + 4294967296) ∧
-        (if U32 r ≤ U32 s then U32 s - U32 r else U32 s - U32 r + 4294967296) ≤ 32))
+      (IsBool (U32 r + 2 ≤ U32 s ∧ U32 s ≤ U32 r + 32))
 
 /-- `ack_verdict(ack_through, highest_sent, acked_through)`: 0 (invalid)
 when the peer acknowledges more than was sent, 1 (stale) when it adds

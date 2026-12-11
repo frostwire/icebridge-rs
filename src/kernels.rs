@@ -109,26 +109,26 @@ pub fn is_next_in_order(received_through: u32, sequence: u32) -> bool {
     received_through != u32::MAX && sequence == received_through + 1
 }
 
-/// Whether an inbound `sequence` may wait in the reorder buffer: its distance past
-/// `received_through`, counted modulo 2^32 as the Java node does, is between 2 and
-/// [`MAX_BUFFERED_INBOUND`].
+/// Whether an inbound `sequence` may wait in the reorder buffer: it is between 2 and
+/// [`MAX_BUFFERED_INBOUND`] past `received_through`, without wrapping past `u32::MAX`.
+///
+/// Sequences never wrap ([`is_next_in_order`] stops at `u32::MAX`, as the Java node does), so
+/// a sequence at or behind `received_through` could never be delivered; buffering it would
+/// hold a slot until the session ends.
 ///
 /// ```
 /// use icebridge::kernels::is_bufferable;
 /// assert!(is_bufferable(10, 12));
 /// assert!(!is_bufferable(10, 11)); // next in order, not ahead of a gap
 /// assert!(!is_bufferable(10, 43)); // past the window
-/// assert!(is_bufferable(u32::MAX, 1)); // distance 2 modulo 2^32
+/// assert!(is_bufferable(u32::MAX - 2, u32::MAX));
+/// assert!(!is_bufferable(u32::MAX - 1, 1)); // across the wrap: never deliverable
 /// ```
 #[must_use]
-#[allow(clippy::manual_range_contains)] // `contains` is a library call, outside the verified subset
 pub fn is_bufferable(received_through: u32, sequence: u32) -> bool {
-    let distance = if sequence >= received_through {
-        sequence - received_through
-    } else {
-        sequence + (u32::MAX - received_through) + 1
-    };
-    distance >= 2 && distance <= MAX_BUFFERED_INBOUND
+    sequence > received_through
+        && sequence - received_through >= 2
+        && sequence - received_through <= MAX_BUFFERED_INBOUND
 }
 
 /// [`ack_verdict`]: the acknowledgement claims a sequence never sent; drop the packet.
