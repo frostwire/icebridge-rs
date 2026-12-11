@@ -1,0 +1,28 @@
+// CI only. GitHub's shared runner IPs get HTTP 429 (Too Many Requests) from Maven Central, and
+// Gradle fails the build on a 429 instead of trying another repository. Google's official mirror
+// of Maven Central serves the same artifacts without that limit. Installed into
+// ~/.gradle/init.d by .github/workflows/interop.yml; never used for local builds.
+def central = 'https://repo.maven.apache.org/maven2'
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+def useMirror = { RepositoryHandler repos ->
+    repos.withType(MavenArtifactRepository).configureEach { repo ->
+        if (repo.url.toString().startsWith(central)) {
+            repo.url = mirror
+        }
+    }
+}
+
+// Plugins: their dependencies (for example Spotless's) live on Maven Central; ask the mirror
+// first, then the Gradle Plugin Portal for the plugin markers.
+beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        maven { url = mirror; name = 'MavenCentralMirror' }
+        gradlePluginPortal()
+    }
+}
+
+allprojects {
+    useMirror(buildscript.repositories)
+    useMirror(repositories)
+}

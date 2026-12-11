@@ -34,6 +34,8 @@ jobs:
           cache-dependency-path: |
             frostwire/desktop/*.gradle
             frostwire/desktop/gradle/wrapper/gradle-wrapper.properties
+      - name: Download Maven Central artifacts from Google's mirror (Central answers 429 to runners)
+        run: mkdir -p ~/.gradle/init.d && cp tools/interop/central-mirror.init.gradle ~/.gradle/init.d/
       - name: Regenerate the vectors from the Java code and compare
         run: |
           # Maven Central rate-limits CI runners (HTTP 429); retry the generation only. The
@@ -65,6 +67,8 @@ jobs:
           cache-dependency-path: |
             frostwire/desktop/*.gradle
             frostwire/desktop/gradle/wrapper/gradle-wrapper.properties
+      - name: Download Maven Central artifacts from Google's mirror (Central answers 429 to runners)
+        run: mkdir -p ~/.gradle/init.d && cp tools/interop/central-mirror.init.gradle ~/.gradle/init.d/
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Interop scenarios
