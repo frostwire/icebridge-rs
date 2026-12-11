@@ -7,6 +7,7 @@
 
 use crate::auth::{Ack, Hello};
 use crate::identity::PeerKey;
+use crate::kernels;
 use crate::wire::packet::PacketType;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -15,9 +16,6 @@ use std::net::SocketAddr;
 pub(crate) const MAX_PENDING_PACKETS: usize = 512;
 /// Most bytes a session may retain (each pending packet counts twice: plain and signed copy).
 pub(crate) const MAX_RETAINED_BYTES: u64 = 1024 * 1024;
-
-/// Most inbound packets a session buffers ahead of a gap (the peer's send window).
-pub(crate) const MAX_BUFFERED_INBOUND: u32 = 32;
 
 /// An inbound packet that arrived ahead of a gap, verified and waiting for its turn.
 pub(crate) struct Buffered {
@@ -55,9 +53,8 @@ impl Pending {
     /// Bytes a pending packet is accounted for: plaintext and signed copy.
     #[must_use]
     pub(crate) fn retained_cost(payload_len: usize) -> u64 {
-        2 * (crate::wire::packet::HEADER_SIZE as u64
-            + payload_len as u64
-            + crate::auth::SIGNATURE_LENGTH as u64)
+        // proven in verify/Proof.lean (`retained_cost_spec`)
+        crate::kernels::retained_cost(payload_len)
     }
 }
 
@@ -225,8 +222,8 @@ impl Session {
     /// Whether `count` more sequence numbers fit before the space is exhausted.
     #[must_use]
     pub(crate) fn has_sequence_capacity(&self, count: usize) -> bool {
-        let next = u64::from(self.next_local_seq);
-        count > 0 && next != 0 && (count as u64) <= 0x1_0000_0000 - next
+        // proven in verify/Proof.lean (`has_sequence_capacity_spec`)
+        crate::kernels::has_sequence_capacity(self.next_local_seq, count)
     }
 
     /// Highest of our sequences the peer acknowledged.
@@ -257,11 +254,11 @@ impl Session {
     /// Apply a cumulative ack: drops acknowledged packets (sequence 0 included). Returns false
     /// when the ack is for something never sent.
     pub(crate) fn ack_local(&mut self, ack_through: u32, totals: &mut Totals) -> bool {
-        if ack_through > self.highest_sent {
-            return false;
-        }
-        if ack_through <= self.acked_through_local {
-            return true;
+        // proven in verify/Proof.lean (`ack_verdict_spec`)
+        match kernels::ack_verdict(ack_through, self.highest_sent, self.acked_through_local) {
+            kernels::ACK_INVALID => return false,
+            kernels::ACK_STALE => return true,
+            _ => {}
         }
         self.acked_through_local = ack_through;
         while self
@@ -278,9 +275,8 @@ impl Session {
 
     /// Accept the next in-order inbound sequence. False for a duplicate, old packet or gap.
     pub(crate) fn receive_remote(&mut self, sequence: u32, now_ms: u64) -> bool {
-        if sequence <= self.received_through_remote
-            || sequence != self.received_through_remote.wrapping_add(1)
-        {
+        // proven in verify/Proof.lean (`is_next_in_order_spec`)
+        if !crate::kernels::is_next_in_order(self.received_through_remote, sequence) {
             return false;
         }
         self.received_through_remote = sequence;
@@ -291,8 +287,9 @@ impl Session {
     /// Keep a verified packet that arrived ahead of a gap, until the missing packets arrive.
     /// False when it is outside the peer's window, already held, or the buffer is full.
     pub(crate) fn buffer_ahead(&mut self, ty: PacketType, sequence: u32, body: &[u8]) -> bool {
-        let distance = sequence.wrapping_sub(self.received_through_remote);
-        if !(2..=MAX_BUFFERED_INBOUND).contains(&distance) || self.buffered.contains_key(&sequence)
+        // proven in verify/Proof.lean (`is_bufferable_spec`)
+        if !crate::kernels::is_bufferable(self.received_through_remote, sequence)
+            || self.buffered.contains_key(&sequence)
         {
             return false;
         }

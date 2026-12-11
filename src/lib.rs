@@ -36,6 +36,7 @@ pub mod identity;
 pub mod identity_file;
 pub mod identity_record;
 pub mod json;
+pub mod kernels;
 pub mod lan;
 pub mod limiter;
 pub mod miner;

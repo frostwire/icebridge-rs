@@ -24,11 +24,11 @@ use super::PROTOCOL_VERSION;
 use std::fmt;
 
 /// Size of the fixed header in bytes.
-pub const HEADER_SIZE: usize = 22;
+pub const HEADER_SIZE: usize = crate::kernels::HEADER_SIZE;
 /// Largest payload of a data fragment (`RudpPacket.MAX_FRAGMENT_PAYLOAD`).
-pub const MAX_FRAGMENT_PAYLOAD: usize = 1024;
+pub const MAX_FRAGMENT_PAYLOAD: usize = crate::kernels::MAX_FRAGMENT_PAYLOAD;
 /// Largest payload the wire accepts, leaving room for handshake signatures and tags.
-pub const MAX_WIRE_PAYLOAD: usize = MAX_FRAGMENT_PAYLOAD + 128;
+pub const MAX_WIRE_PAYLOAD: usize = crate::kernels::MAX_WIRE_PAYLOAD;
 /// The two magic bytes, ASCII "Fw".
 pub const MAGIC: [u8; 2] = [0x46, 0x77];
 
@@ -222,7 +222,8 @@ impl<'a> PacketView<'a> {
         }
         let ty = PacketType::from_code(datagram[3]).ok_or(DecodeError::UnknownType(datagram[3]))?;
         let len = usize::from(u16::from_be_bytes([datagram[20], datagram[21]]));
-        if len > MAX_WIRE_PAYLOAD || datagram.len() - HEADER_SIZE != len {
+        // proven in verify/Proof.lean (`declared_length_ok_spec`)
+        if !crate::kernels::declared_length_ok(datagram.len(), len) {
             return Err(DecodeError::BadLength);
         }
         Ok(Self {

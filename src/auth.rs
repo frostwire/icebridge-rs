@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 /// Domain separation prefix of every signed message.
 pub const DOMAIN: &[u8; 27] = b"FrostWire-IceBridge-rUDP-v2";
 /// Ed25519 signature length.
-pub const SIGNATURE_LENGTH: usize = 64;
+pub const SIGNATURE_LENGTH: usize = crate::kernels::SIGNATURE_LENGTH;
 /// Length of a signed HELLO payload.
 pub const HELLO_PAYLOAD_LENGTH: usize = 168;
 /// Length of a signed HELLO_ACK payload.

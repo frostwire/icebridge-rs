@@ -15,14 +15,13 @@
 //! assert_eq!(r.completed(&1), Some(&b"ab"[..]));
 //! ```
 
-use super::packet::MAX_FRAGMENT_PAYLOAD;
 use std::collections::HashMap;
 use std::hash::Hash;
 
 /// Most fragments in one group.
-pub const MAX_FRAGMENTS_PER_GROUP: u32 = 256;
+pub const MAX_FRAGMENTS_PER_GROUP: u32 = crate::kernels::MAX_FRAGMENTS_PER_GROUP;
 /// Largest assembled message.
-pub const MAX_ASSEMBLED_SIZE: usize = 256 * 1024;
+pub const MAX_ASSEMBLED_SIZE: usize = crate::kernels::MAX_ASSEMBLED_SIZE;
 /// Most groups held at once.
 pub const MAX_PENDING_GROUPS: usize = 64;
 /// How long an incomplete group may live, in milliseconds.
@@ -109,13 +108,8 @@ impl<K: Hash + Eq> Reassembler<K> {
         chunk: &[u8],
         now_ns: u64,
     ) -> Outcome {
-        if total == 0
-            || total > MAX_FRAGMENTS_PER_GROUP
-            || index >= total
-            || last != (index == total - 1)
-            || chunk.is_empty()
-            || chunk.len() > MAX_FRAGMENT_PAYLOAD
-        {
+        // proven in verify/Proof.lean (`fragment_header_ok_spec`)
+        if !crate::kernels::fragment_header_ok(index, total, last, chunk.len()) {
             return Outcome::Rejected;
         }
         let total = total as usize;
@@ -145,7 +139,8 @@ impl<K: Hash + Eq> Reassembler<K> {
             Some(existing) if existing.as_slice() != chunk => return Outcome::Rejected,
             Some(_) => {}
             None => {
-                if group.bytes > MAX_ASSEMBLED_SIZE - chunk.len() {
+                // proven in verify/Proof.lean (`assembled_fits_spec`)
+                if !crate::kernels::assembled_fits(group.bytes, chunk.len()) {
                     return Outcome::Rejected;
                 }
                 group.fragments[index] = Some(chunk.to_vec());
