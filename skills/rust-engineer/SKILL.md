@@ -27,6 +27,12 @@ triggers:
 
 Standards for writing and reviewing production Rust in any repository; the repo's own rules win where they are stricter.
 
+## icebridge-rs review checklist
+
+Use the Java relay implementation and spec/vectors as the interoperability contract. Run cargo test --locked --test interop_java with the documented prerequisites. For each change replay the same input and supplied clock on both sides. Verify emitted datagrams and cancellation of timers. Keep external I/O and entropy outside the core.
+
+Record the smallest failing fixture, the command run, the observed result and any platform or feature left untested.
+
 ## Companion skills
 
 | Skill | Load when |

@@ -30,6 +30,12 @@ Tests prove the cases you thought of. Fuzzing finds the ones you did not:
 the panic on a 0-byte body, the `usize` overflow on a hostile length prefix,
 the state machine that loses an item after `join, leave, join`.
 
+## icebridge-rs review checklist
+
+Use wire_fragment and wire_packet to generate boundaries, then replay accepted packets through node_datagram. Vary ordering, repetition and missing final fragments. Check bounded buffering, a single completed payload and deterministic rejection. Keep Java interoperability fixtures in the regression set.
+
+Record the smallest failing fixture, the command run, the observed result and any platform or feature left untested.
+
 ## When to use
 
 - Adding or changing a parser, decoder, validator or loader of external

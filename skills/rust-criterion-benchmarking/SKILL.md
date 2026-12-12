@@ -23,6 +23,12 @@ triggers:
 
 Measure Rust code with statistical rigor using Criterion; let the numbers, not intuition, decide.
 
+## icebridge-rs review checklist
+
+Run cargo bench --locked --bench hot_paths. Separate serialization, fragment assembly and driver time. Fix payload bytes, fragment order and loss schedule. Verify byte-for-byte agreement with spec/vectors before comparing throughput.
+
+Record the smallest failing fixture, the command run, the observed result and any platform or feature left untested.
+
 ## When to use
 
 - Adding or changing code on a hot path.
@@ -92,7 +98,7 @@ unless startup time is itself the product.
 ```rust
 //! Store benchmarks: write, read and lookup.
 //!
-//! Run: cargo bench --bench store
+//! Run: cargo bench --bench hot_paths
 //! Report: target/criterion/report/index.html
 
 use std::hint::black_box;
@@ -168,11 +174,11 @@ state; build read-only fixtures once outside the loop.
 
 ```bash
 cargo bench                                          # everything
-cargo bench --bench store                            # one file
-cargo bench --bench store -- read                    # one group (regex)
-cargo bench --bench store -- "read/100"              # one case
-cargo bench --bench store -- --save-baseline before  # record a baseline
-cargo bench --bench store -- --baseline before       # compare against it
+cargo bench --bench hot_paths                            # one file
+cargo bench --bench hot_paths -- read                    # one group (regex)
+cargo bench --bench hot_paths -- "read/100"              # one case
+cargo bench --bench hot_paths -- --save-baseline before  # record a baseline
+cargo bench --bench hot_paths -- --baseline before       # compare against it
 cargo bench 2>&1 | tee bench.txt                     # capture: tee, not >
 ```
 

@@ -33,6 +33,12 @@ triggers:
 
 Patterns for shared mutable state in Rust storage engines and async services: what to lock, how long, in what order, and how to wait.
 
+## icebridge-rs review checklist
+
+Model a fragmented transfer with duplicate acknowledgments, out-of-order packets and a final ACK arriving at the retransmission deadline. Drive time explicitly. Every completion or cancellation must remove its timer. Verify an idle core schedules no polling.
+
+Record the smallest failing fixture, the command run, the observed result and any platform or feature left untested.
+
 ## When to use
 
 - Adding or changing state that a second task or thread can touch.

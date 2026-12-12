@@ -48,6 +48,12 @@ alternative when it does not significantly hurt readability.
 the code is on a **hot path**, and proposes one concrete fix. An unmeasured
 "this looks slow" off a cold path is Minor at most.
 
+## icebridge-rs review checklist
+
+Measure packets, copies and peak retained bytes per completed transfer across direct and relayed paths. Replay identical loss schedules and record completion latency and CPU after all acknowledgments. Check device results separately from host microbenchmarks.
+
+Record the smallest failing fixture, the command run, the observed result and any platform or feature left untested.
+
 ## When to use
 
 - Someone asks for a performance review, micro-optimizations, or "make it
