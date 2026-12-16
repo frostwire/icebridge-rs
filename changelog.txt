@@ -1,4 +1,4 @@
-UNRELEASED
+0.0.3 (2026-12-16)
 
   - fix: SearchRequest::with_next_hop rejects invalid requests supplied
     by callers before calculating the next hop. Decoded requests already
