@@ -160,6 +160,9 @@ impl SearchRequest {
     /// ```
     #[must_use]
     pub fn is_valid(&self) -> bool {
+        if self.path.len() > MAX_PATH_LENGTH {
+            return false;
+        }
         let path = self.path.len() as i32;
         let distinct = self
             .path
@@ -168,7 +171,6 @@ impl SearchRequest {
             .all(|(i, p)| !self.path[..i].contains(p));
         self.version == REQUEST_VERSION
             && (1..=MAX_LIMIT).contains(&self.limit)
-            && self.path.len() <= MAX_PATH_LENGTH
             && self.ttl >= 0
             && self.ttl <= MAX_PATH_LENGTH as i32
             && (0..=MAX_PATH_LENGTH as i32).contains(&self.max_ttl)
@@ -193,7 +195,7 @@ impl SearchRequest {
     }
 
     /// The copy a node forwards: `next_hop` appended to the path and the remaining budget reduced
-    /// to `new_ttl`. `None` when the path is full, the hop is a loop, or `new_ttl` does not
+    /// to `new_ttl`. `None` for an invalid request, a full path, a loop, or if `new_ttl` does not
     /// strictly decrease within the signed budget. The signature stays valid: neither the path
     /// nor the remaining budget is signed, only the maximum.
     ///
@@ -208,10 +210,10 @@ impl SearchRequest {
     /// ```
     #[must_use]
     pub fn with_next_hop(&self, next_hop: &[u8; 32], new_ttl: i32) -> Option<Self> {
-        if self.path.len() >= MAX_PATH_LENGTH
+        if !self.is_valid()
+            || self.path.len() >= MAX_PATH_LENGTH
             || new_ttl < 0
             || new_ttl >= self.ttl
-            || new_ttl + self.path.len() as i32 + 1 > self.max_ttl
             || self.is_loop(next_hop)
         {
             return None;

@@ -200,6 +200,16 @@ fn test_the_response_verifier_agrees_with_java() {
 }
 
 #[test]
+fn invalid_forwarding_budgets_are_rejected_before_hop_arithmetic() {
+    let a = Identity::from_seed(&[1; 32]);
+    let mut request = SearchRequest::sign(&a, "x", 5, 3, [0; 32], 9);
+    request.path.push([2; 32]);
+    request.ttl = i32::MAX;
+    assert!(request.with_next_hop(&[3; 32], i32::MAX - 1).is_none());
+    assert!(request.with_next_hop(&[3; 32], 1).is_none());
+}
+
+#[test]
 fn test_hops_decrease_the_budget_and_refuse_loops() {
     let a = Identity::from_seed(&[1; 32]);
     let r = SearchRequest::sign(&a, "x", 5, 3, [0; 32], 9);

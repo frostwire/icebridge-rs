@@ -1,5 +1,9 @@
 UNRELEASED
 
+  - fix: SearchRequest::with_next_hop rejects invalid requests supplied
+    by callers before calculating the next hop. Decoded requests already
+    pass these checks.
+
   - fix: the reorder buffer no longer accepts a sequence number across the
     u32 wrap (for example 1 right after 4294967294). Such a packet could never
     be delivered and would hold a buffer slot until the session ended. The
