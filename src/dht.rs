@@ -28,7 +28,8 @@ use frostwire_dht::bencode::Entry;
 use frostwire_dht::driver::{DhtHandle, OpError};
 use frostwire_dht::ed25519::create_keypair;
 use frostwire_dht::item::Item;
-use frostwire_dht::settings::DhtSettings;
+/// Settings accepted by [`Rendezvous::bind_with`], from the same DHT version as the driver.
+pub use frostwire_dht::settings::DhtSettings;
 use frostwire_dht::types::SequenceNumber;
 use frostwire_dht::Sha1Hash;
 use std::net::SocketAddr;
@@ -91,7 +92,7 @@ impl Rendezvous {
     ///
     /// ```
     /// use icebridge::dht::Rendezvous;
-    /// use frostwire_dht::settings::DhtSettings;
+    /// use icebridge::dht::DhtSettings;
     /// let settings = DhtSettings { restrict_routing_ips: false, ..DhtSettings::default() };
     /// let dht = Rendezvous::bind_with("127.0.0.1:0".parse()?, settings)?;
     /// assert!(dht.local_addr().ip().is_loopback());
@@ -105,6 +106,22 @@ impl Rendezvous {
             .build()?;
         let handle = rt.block_on(DhtHandle::bind(&[addr], settings))?;
         Ok(Self { rt, handle })
+    }
+
+    /// Number of known routing endpoints in the driver's current state.
+    /// This counts DHT nodes, independent of IceBridge peers. Returns `None`
+    /// when the driver cannot provide a snapshot.
+    ///
+    /// ```
+    /// use icebridge::dht::Rendezvous;
+    /// let dht = Rendezvous::bind("127.0.0.1:0".parse()?)?;
+    /// assert_eq!(dht.routing_nodes(), Some(0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn routing_nodes(&self) -> Option<usize> {
+        self.rt
+            .block_on(self.handle.save_state())
+            .map(|s| s.nodes.len() + s.nodes6.len())
     }
 
     /// The address the DHT socket is bound to.

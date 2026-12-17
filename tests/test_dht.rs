@@ -2,7 +2,7 @@
 //! fetch an identity record. Only built with `--features dht`.
 #![cfg(feature = "dht")]
 
-use frostwire_dht::settings::DhtSettings;
+use icebridge::dht::DhtSettings;
 use icebridge::dht::Rendezvous;
 use icebridge::identity::Identity;
 use icebridge::identity_record::IdentityRecord;
@@ -32,6 +32,7 @@ fn network(n: usize) -> Vec<Rendezvous> {
 #[test]
 fn test_nodes_announce_and_find_each_other_on_a_private_dht() {
     let nodes = network(6);
+    assert!(nodes[1].routing_nodes().unwrap() > 0);
     nodes[1].announce_peer(7001).unwrap();
     nodes[2].announce_relay(7002).unwrap();
     nodes[3].announce_bootstrap(7003).unwrap();

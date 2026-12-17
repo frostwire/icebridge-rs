@@ -309,9 +309,9 @@ checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "frostwire-dht"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d52c99785ef8dee589586884915965f0b38906ff91840b764704236cb4e71f2"
+checksum = "1ff2ba1327e54acbd1023b5e51c6c3cf24fa8afc0206b8bba07370d518eabc41"
 dependencies = [
  "crc32c",
  "curve25519-dalek",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "icebridge-rs"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "criterion",
  "curve25519-dalek",

@@ -1,3 +1,9 @@
+0.0.4 (2026-12-16)
+
+  - Upgrade the optional rendezvous driver to frostwire-dht 0.2.0.
+    Use icebridge::dht::DhtSettings to match Rendezvous::bind_with.
+  - Expose Rendezvous::routing_nodes for discovery diagnostics.
+
 0.0.3 (2026-12-16)
 
   - fix: SearchRequest::with_next_hop rejects invalid requests supplied

@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "icebridge-rs"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "curve25519-dalek",
  "ed25519-dalek",
