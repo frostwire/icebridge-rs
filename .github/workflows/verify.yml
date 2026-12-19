@@ -6,7 +6,7 @@ name: verify
 # program are the artifact; the verdict card is the job summary.
 on:
   push:
-    branches: [main, formal-verification]
+    branches: [master, formal-verification]
     paths:
       - src/kernels.rs
       - verify/**

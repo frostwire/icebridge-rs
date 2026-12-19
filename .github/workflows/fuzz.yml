@@ -2,7 +2,7 @@ name: Fuzz
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
   schedule:
     - cron: '23 6 * * *'   # nightly, 06:23 UTC

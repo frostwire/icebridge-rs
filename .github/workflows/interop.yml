@@ -6,7 +6,7 @@ name: Interop with the Java implementation
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
   schedule:
     - cron: '11 8 * * *'

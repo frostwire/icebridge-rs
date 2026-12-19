@@ -6,7 +6,7 @@ name: Audit
 # `cargo deny --locked check` (cargo install cargo-deny).
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
   schedule:
     - cron: "23 5 * * *"

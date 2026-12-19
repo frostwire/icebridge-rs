@@ -15,9 +15,9 @@ MentisNet.
 
 **Status.** The transport, the application protocols, identity and discovery work and interoperate
 with FrostWire's Java implementation in both directions; the node runs as `icebridge-relay`. What
-is verified against Java, and what is not, is in [`docs/INTEROP.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/INTEROP.md); measurements
-are in [`docs/PERFORMANCE.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/PERFORMANCE.md); what is left is in
-[`docs/ROADMAP.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/ROADMAP.md).
+is verified against Java, and what is not, is in [`docs/INTEROP.md`](https://github.com/frostwire/icebridge-rs/blob/master/docs/INTEROP.md); measurements
+are in [`docs/PERFORMANCE.md`](https://github.com/frostwire/icebridge-rs/blob/master/docs/PERFORMANCE.md); what is left is in
+[`docs/ROADMAP.md`](https://github.com/frostwire/icebridge-rs/blob/master/docs/ROADMAP.md).
 
 | Module | What it is |
 |---|---|
@@ -35,7 +35,7 @@ The protocol is documented in the **IceBridge white paper**, in the FrostWire re
 [Markdown](https://github.com/frostwire/frostwire/blob/master/docs/whitepaper/icebridge-whitepaper.md) ·
 [LaTeX source](https://github.com/frostwire/frostwire/blob/master/docs/whitepaper/icebridge-whitepaper.tex). It was checked claim by claim against the Java code
 on 2026-11-30. It is pinned by test vectors generated from the Java implementation (see
-[`spec/`](https://github.com/frostwire/icebridge-rs/blob/main/spec/README.md)). The Java code is the authority. This port must interoperate with
+[`spec/`](https://github.com/frostwire/icebridge-rs/blob/master/spec/README.md)). The Java code is the authority. This port must interoperate with
 FrostWire 7.1.x for desktop and 3.2.x for Android, byte for byte, before it changes anything.
 
 ## Design
@@ -58,13 +58,13 @@ run, fuzzes every target (30 s on pushes, 300 s nightly), publishes Criterion me
 docs with warnings as errors, and proves compatibility with the Java implementation: vectors
 generated from the Java code, and end-to-end scenarios between a Rust node and a Java node. Every
 public item is documented like a manual page with a runnable example, enforced by the build. The
-working rules and the shared Rust skills are in [`AGENTS.md`](https://github.com/frostwire/icebridge-rs/blob/main/AGENTS.md) and [`skills/`](https://github.com/frostwire/icebridge-rs/blob/main/skills/README.md).
+working rules and the shared Rust skills are in [`AGENTS.md`](https://github.com/frostwire/icebridge-rs/blob/master/AGENTS.md) and [`skills/`](https://github.com/frostwire/icebridge-rs/blob/master/skills/README.md).
 
 The integer checks on packet fields (datagram length, fragment headers, reassembly size,
 sequence windows, ack verdicts) live in `src/kernels.rs` and are formally verified with
 [Anneal](https://github.com/google/anneal): `make verify` (x86-64 Linux, run by the `verify`
 workflow) checks a Lean proof of their exact results for every input. What is proven and what
-is not is in [`docs/verification.md`](https://github.com/frostwire/icebridge-rs/blob/main/docs/verification.md).
+is not is in [`docs/verification.md`](https://github.com/frostwire/icebridge-rs/blob/master/docs/verification.md).
 
 ## License
 
