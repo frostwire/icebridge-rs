@@ -4,8 +4,16 @@ UNRELEASED
     duplicate keys are found in O(n log n); a 256 KiB message with many keys
     blocked the node for half a second.
 
+  - security(app): a search response costs at most two signature checks (it
+    cost one per row and target). Each searched peer now gets its own request
+    nonce, as FrostWire sends it.
+
   - security(relay): icebridge-relay mine writes the seed readable by its owner
     only, and refuses to overwrite an existing file.
+
+  - fix(app): a search delivers each holder's answer once and charges repeated
+    chunks nothing. Budgets are now as in FrostWire: 32 holders (MAX_HOLDERS
+    was 64) and 2 MiB per search, and 8 MiB over all searches.
 
   - fix(control): silent or slow connections no longer hold the 64 connection
     slots: 2 s for a first request, 5 s for a whole request or reply. New

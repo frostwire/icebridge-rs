@@ -1,15 +1,21 @@
 //! The application service: two services wired together in memory answer each other's searches,
 //! catalog browses and metadata fetches under the rules FrostWire enforces.
 
+mod common;
+
+use common::{easy, Sim};
+
 use icebridge::app::catalog::BrowseRequest;
 use icebridge::app::digest::{tokenize, IndexDigest};
 use icebridge::app::directory::caps;
 use icebridge::app::metadata::{self, MetadataRequest};
-use icebridge::app::search::{SearchRequest, SearchResponse};
+use icebridge::app::search::{Row, SearchRequest, SearchResponse};
 use icebridge::app::service::{
     clamp_remaining_ttl, Event, LocalIndex, LocalTorrent, Outbound, Service, ServiceConfig,
+    MAX_HELD_SEARCH_BYTES, MAX_HOLDERS, MAX_SEARCH_BYTES,
 };
 use icebridge::identity::Identity;
+use icebridge::registry::{PeerRecord, Role};
 use icebridge::wire::{mesh, node_meta};
 use std::collections::HashMap;
 
@@ -769,4 +775,398 @@ fn test_invalid_requests_are_rejected_up_front_and_idle_state_is_cleaned() {
     s.evict_idle(NOW_MS + 10_000_000);
     assert_eq!(s.index().torrents.len(), 0);
     assert_eq!(s.directory_mut().len(), 0);
+}
+
+/// Start a search and return its id with the nonce each target was asked with.
+fn search_nonces(client: &mut Service<Index>, targets: &[[u8; 32]]) -> ([u8; 32], Vec<[u8; 32]>) {
+    let id = client
+        .search("ubuntu", 100, 2, targets, NOW_MS, WALL, 10_000)
+        .unwrap();
+    let out = client.take_outbound();
+    let nonces = targets
+        .iter()
+        .map(|t| {
+            let o = out.iter().find(|o| &o.target == t).unwrap();
+            let view = mesh::MeshView::decode(&o.payload).unwrap();
+            SearchRequest::from_json(view.payload()).unwrap().nonce
+        })
+        .collect();
+    (id, nonces)
+}
+
+/// A row published by `publisher`, padded with `filler` bytes.
+fn result_row(publisher: [u8; 32], filler: usize) -> Row {
+    Row {
+        info_hash: [3; 20],
+        name: "n".into(),
+        size_bytes: 1,
+        file_count: 1,
+        publisher,
+        publisher_node_id: None,
+        matched_file: (filler > 0).then(|| "m".repeat(filler)),
+        seeder_endpoints: vec![],
+        public_catalog: false,
+    }
+}
+
+/// One signed response chunk, wrapped for the wire.
+fn chunk(
+    who: &Identity,
+    nonce: [u8; 32],
+    rows: Vec<Row>,
+    index: i32,
+    final_chunk: bool,
+) -> Vec<u8> {
+    let r = SearchResponse::sign(who, nonce.to_vec(), WALL, rows, index, final_chunk);
+    wrap(mesh::SEARCH, r.to_json().as_bytes())
+}
+
+/// Deliver `payload` from `source` and return the responder of each result it produced.
+fn responders(client: &mut Service<Index>, source: [u8; 32], payload: &[u8]) -> Vec<[u8; 32]> {
+    client.on_message(&source, payload, NOW_MS, WALL);
+    client
+        .take_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::SearchResults { responder, .. } => Some(responder),
+            _ => None,
+        })
+        .collect()
+}
+
+fn key(n: u8) -> Identity {
+    Identity::from_seed(&[n; 32])
+}
+
+#[test]
+fn test_each_search_target_is_asked_with_its_own_nonce_and_results_carry_the_search_id() {
+    let mut client = service(1, Index::default(), config());
+    let (a, b) = (key(2), key(3));
+    let (id, nonces) = search_nonces(&mut client, &[*a.public(), *b.public()]);
+    assert_eq!(nonces[0], id);
+    assert_ne!(nonces[1], id);
+    // One target's nonce does not let another answer for it.
+    let rows = vec![result_row(*b.public(), 0), result_row(*key(4).public(), 0)];
+    let crossed = chunk(&b, nonces[0], rows, 0, true);
+    assert!(responders(&mut client, *b.public(), &crossed).is_empty());
+    let answer = chunk(&b, nonces[1], vec![], 0, true);
+    client.on_message(b.public(), &answer, NOW_MS, WALL);
+    assert!(matches!(
+        client.take_events().as_slice(),
+        [Event::SearchResults { nonce, .. }] if *nonce == id
+    ));
+    // A target listed twice is asked once.
+    client
+        .search("ubuntu", 5, 1, &[[7; 32], [7; 32]], NOW_MS, WALL, 100)
+        .unwrap();
+    assert_eq!(client.take_outbound().len(), 1);
+}
+
+#[test]
+fn test_a_repeated_answer_is_delivered_once_and_charged_once() {
+    let mut client = service(1, Index::default(), config());
+    let (bad, good) = (key(2), key(3));
+    let (_, nonces) = search_nonces(&mut client, &[*bad.public(), *good.public()]);
+    // Enough copies to have used up the whole search budget, were each one charged.
+    let copy = chunk(
+        &bad,
+        nonces[0],
+        vec![result_row(*bad.public(), 8_000)],
+        0,
+        true,
+    );
+    let copies = MAX_SEARCH_BYTES / copy.len() + 40;
+    let delivered: usize = (0..copies)
+        .map(|_| responders(&mut client, *bad.public(), &copy).len())
+        .sum();
+    assert_eq!(delivered, 1);
+    let honest = chunk(
+        &good,
+        nonces[1],
+        vec![result_row(*good.public(), 8_000)],
+        0,
+        true,
+    );
+    assert_eq!(
+        responders(&mut client, *good.public(), &honest),
+        [*good.public()]
+    );
+}
+
+#[test]
+fn test_reordered_repeated_and_late_conflicting_chunks() {
+    let mut client = service(1, Index::default(), config());
+    let (holder, other) = (key(2), key(3));
+    let (_, nonces) = search_nonces(&mut client, &[*holder.public(), *other.public()]);
+    let part = |index, final_chunk| {
+        let rows = vec![result_row(*holder.public(), 8_000)];
+        chunk(&holder, nonces[0], rows, index, final_chunk)
+    };
+    let (first, last) = (part(0, false), part(1, true));
+    // The final chunk first, then the same early chunk far more often than the budget holds.
+    let from = *holder.public();
+    assert!(responders(&mut client, from, &last).is_empty());
+    for _ in 0..MAX_SEARCH_BYTES / last.len() + 40 {
+        assert!(responders(&mut client, from, &last).is_empty());
+    }
+    assert_eq!(responders(&mut client, from, &first), [from]);
+    // Repeats of either, a chunk past the final one and a different final chunk add nothing,
+    // and a failed stream does not start again.
+    let past = part(2, false);
+    let changed = chunk(&holder, nonces[0], vec![], 1, true);
+    for late in [&first, &last, &past, &changed, &first, &last] {
+        assert!(responders(&mut client, from, late).is_empty());
+    }
+    let honest = chunk(&other, nonces[1], vec![], 0, true);
+    assert_eq!(
+        responders(&mut client, *other.public(), &honest),
+        [*other.public()]
+    );
+}
+
+#[test]
+fn test_one_search_holds_a_bounded_number_of_holders_and_bytes() {
+    let mut client = service(1, Index::default(), config());
+    let asked = key(2);
+    // Forwarded answers: each holder publishes its own rows.
+    let (_, nonces) = search_nonces(&mut client, &[*asked.public()]);
+    let delivered: usize = (0..MAX_HOLDERS as u8 + 3)
+        .map(|i| {
+            let holder = key(100 + i);
+            let answer = chunk(
+                &holder,
+                nonces[0],
+                vec![result_row(*holder.public(), 0)],
+                0,
+                true,
+            );
+            responders(&mut client, *asked.public(), &answer).len()
+        })
+        .sum();
+    assert_eq!(delivered, MAX_HOLDERS);
+
+    let (_, nonces) = search_nonces(&mut client, &[*asked.public()]);
+    let large = |i: u8| {
+        let holder = key(100 + i);
+        let rows = (0..30)
+            .map(|_| result_row(*holder.public(), 8_000))
+            .collect();
+        chunk(&holder, nonces[0], rows, 0, true)
+    };
+    let fits = MAX_SEARCH_BYTES / large(0).len();
+    let delivered: usize = (0..fits as u8 + 3)
+        .map(|i| responders(&mut client, *asked.public(), &large(i)).len())
+        .sum();
+    assert_eq!(delivered, fits);
+}
+
+#[test]
+fn test_all_pending_searches_together_hold_a_bounded_number_of_bytes() {
+    let mut client = service(1, Index::default(), config());
+    let asked = key(2);
+    let from = *asked.public();
+    let searches = MAX_HELD_SEARCH_BYTES / MAX_SEARCH_BYTES + 1;
+    let (mut offered, mut completed) = (0, 0);
+    for _ in 0..searches {
+        let (_, nonces) = search_nonces(&mut client, &[from]);
+        let large = |i: u8, final_chunk| {
+            let holder = key(100 + i);
+            let rows = (0..30)
+                .map(|_| result_row(*holder.public(), 8_000))
+                .collect();
+            chunk(&holder, nonces[0], rows, 0, final_chunk)
+        };
+        // Unfinished streams from seven holders stay held until the search expires; an eighth
+        // holder's complete answer is the last that fits one search.
+        for i in 0..7 {
+            let part = large(i, false);
+            assert!(responders(&mut client, from, &part).is_empty());
+            offered += part.len();
+        }
+        let done = large(7, true);
+        offered += done.len();
+        completed += responders(&mut client, from, &done).len();
+    }
+    assert!(offered > MAX_HELD_SEARCH_BYTES, "{offered}");
+    assert_eq!(completed, searches - 1);
+    // Expiry frees the budget.
+    client.evict_idle(NOW_MS + 20_000);
+    let (_, nonces) = search_nonces(&mut client, &[from]);
+    let answer = chunk(&asked, nonces[0], vec![], 0, true);
+    assert_eq!(responders(&mut client, from, &answer), [from]);
+}
+
+/// A response with no room left, in the node or in its own search, must not take a holder slot:
+/// the slots would stay used after the room came back, and the peer asked would be refused.
+#[test]
+fn test_an_answer_refused_for_lack_of_room_takes_no_holder_slot() {
+    let mut client = service(1, Index::default(), config());
+    let asked = key(2);
+    let from = *asked.public();
+    let rows_of = |holder: &Identity, rows: usize, filler: usize| {
+        (0..rows)
+            .map(|_| result_row(*holder.public(), filler))
+            .collect::<Vec<_>>()
+    };
+    // Leave less than 2 KiB of the node's budget, in unfinished streams of searches that expire.
+    let mut left = MAX_HELD_SEARCH_BYTES;
+    while left >= 2_048 {
+        let (_, nonces) = search_nonces(&mut client, &[from]);
+        let mut in_search = MAX_SEARCH_BYTES.min(left);
+        for i in 0..MAX_HOLDERS as u8 {
+            let holder = key(100 + i);
+            let size = in_search.min(240_000);
+            if size < 1_024 {
+                break;
+            }
+            // One row of up to 8 000 filler bytes per 8 300 bytes wanted, the last one shorter.
+            let mut rows = rows_of(&holder, size / 8_300, 8_000);
+            rows.extend(rows_of(&holder, 1, (size % 8_300).saturating_sub(600)));
+            let part = chunk(&holder, nonces[0], rows, 0, false);
+            assert!(responders(&mut client, from, &part).is_empty());
+            in_search -= part.len();
+            left -= part.len();
+        }
+    }
+    let id = client
+        .search("ubuntu", 100, 2, &[from], NOW_MS, WALL, 60_000)
+        .unwrap();
+    client.take_outbound();
+    for i in 0..MAX_HOLDERS as u8 {
+        let holder = key(150 + i);
+        let answer = chunk(&holder, id, rows_of(&holder, 1, 4_000), 0, true);
+        assert!(responders(&mut client, from, &answer).is_empty());
+    }
+    // The earlier searches expire and their room comes back.
+    let honest = chunk(&asked, id, vec![], 0, true);
+    client.on_message(&from, &honest, NOW_MS + 20_000, WALL);
+    assert!(matches!(
+        client.take_events().as_slice(),
+        [Event::SearchResults { responder, .. }] if *responder == from
+    ));
+}
+
+/// The same within one search: answers larger than what is left of it take no slot, so a smaller
+/// one still gets in.
+#[test]
+fn test_an_answer_too_large_for_the_rest_of_its_search_takes_no_holder_slot() {
+    let mut client = service(1, Index::default(), config());
+    let asked = key(2);
+    let from = *asked.public();
+    let (_, nonces) = search_nonces(&mut client, &[from]);
+    let large = |i: u8| {
+        let holder = key(100 + i);
+        let rows = (0..30)
+            .map(|_| result_row(*holder.public(), 8_000))
+            .collect();
+        chunk(&holder, nonces[0], rows, 0, true)
+    };
+    let fits = (MAX_SEARCH_BYTES / large(0).len()) as u8;
+    let delivered: usize = (0..MAX_HOLDERS as u8 + 3)
+        .map(|i| responders(&mut client, from, &large(i)).len())
+        .sum();
+    assert_eq!(delivered, usize::from(fits));
+    let honest = chunk(&asked, nonces[0], vec![], 0, true);
+    assert_eq!(responders(&mut client, from, &honest), [from]);
+}
+
+/// An answer with more rows than the search asked for fails that holder's stream for good, and the
+/// failed stream counts as one of the search's holders, as in Java.
+#[test]
+fn test_a_holder_that_sends_too_many_rows_stays_refused() {
+    let mut client = service(1, Index::default(), config());
+    let asked = key(2);
+    let from = *asked.public();
+    let id = client
+        .search("ubuntu", 1, 1, &[from], NOW_MS, WALL, 10_000)
+        .unwrap();
+    client.take_outbound();
+    let too_many = chunk(&asked, id, vec![result_row(from, 0); 2], 0, true);
+    assert!(responders(&mut client, from, &too_many).is_empty());
+    let after = chunk(&asked, id, vec![result_row(from, 0)], 0, true);
+    assert!(responders(&mut client, from, &after).is_empty());
+}
+
+#[test]
+fn test_a_forwarded_answer_counts_only_when_all_its_rows_name_the_signer() {
+    let mut client = service(1, Index::default(), config());
+    let asked = key(2);
+    let (holder, other) = (key(5), key(6));
+    let (_, nonces) = search_nonces(&mut client, &[*asked.public()]);
+    // Java refuses a signer found in only some of the rows, so no row-by-row search for one.
+    let mixed = vec![
+        result_row(*holder.public(), 0),
+        result_row(*other.public(), 0),
+    ];
+    let answer = chunk(&holder, nonces[0], mixed.clone(), 0, true);
+    assert!(responders(&mut client, *holder.public(), &answer).is_empty());
+    // An empty answer from someone not asked names no publisher.
+    let empty = chunk(&holder, nonces[0], vec![], 0, true);
+    assert!(responders(&mut client, *holder.public(), &empty).is_empty());
+    let own = chunk(
+        &holder,
+        nonces[0],
+        vec![result_row(*holder.public(), 0)],
+        0,
+        true,
+    );
+    assert_eq!(
+        responders(&mut client, *asked.public(), &own),
+        [*holder.public()]
+    );
+    // The peer asked may list other people's torrents.
+    let listed = chunk(&asked, nonces[0], mixed, 0, true);
+    assert_eq!(
+        responders(&mut client, *asked.public(), &listed),
+        [*asked.public()]
+    );
+}
+
+/// Send `payload` from `holder` to `client` over a simulated mesh of `forwarders` hops and return
+/// the source key the client's node reports.
+fn relayed_source(holder: u8, client: u8, forwarders: &[u8], payload: &[u8]) -> [u8; 32] {
+    let mut sim = Sim::new(31);
+    let path: Vec<usize> = std::iter::once(&holder)
+        .chain(forwarders)
+        .chain([&client])
+        .map(|&seed| sim.add(seed, easy()))
+        .collect();
+    for (i, pair) in path.windows(2).enumerate() {
+        let (public, at) = (sim.public(pair[1]), sim.machines[pair[1]].addr);
+        let role = if i + 2 == path.len() {
+            Role::Client
+        } else {
+            Role::Forwarder
+        };
+        sim.with(pair[0], |n, h| {
+            let record = PeerRecord::new(public, at.ip().to_string(), at.port(), role, 1, None);
+            assert!(n.registry_mut().register(record, h.wall_ms));
+        });
+    }
+    let target = sim.public(path[path.len() - 1]);
+    assert!(sim.with(path[0], |n, h| n.deliver(h, &target, payload)));
+    sim.run_for(3_000);
+    let received = sim.received(path[path.len() - 1]);
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].1, payload);
+    received[0].0
+}
+
+/// A node reports a relayed message as coming from the forwarder that handed it over (the hop it
+/// authenticated, as Java does), so the source cannot say who signed an answer. The nonce does.
+#[test]
+fn test_a_relayed_answer_is_accepted_although_its_source_is_the_last_forwarder() {
+    let mut client = service(1, Index::default(), config());
+    let (first, target) = (key(2), key(3));
+    let rows = vec![
+        result_row(*key(5).public(), 0),
+        result_row(*key(6).public(), 0),
+    ];
+    for forwarders in [&[7][..], &[7, 8]] {
+        let (_, nonces) = search_nonces(&mut client, &[*first.public(), *target.public()]);
+        let answer = chunk(&target, nonces[1], rows.clone(), 0, true);
+        let source = relayed_source(3, 1, forwarders, &answer);
+        assert_eq!(source, *key(forwarders[forwarders.len() - 1]).public());
+        assert_eq!(responders(&mut client, source, &answer), [*target.public()]);
+    }
 }

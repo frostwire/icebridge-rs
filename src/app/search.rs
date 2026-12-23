@@ -867,6 +867,11 @@ impl Collector {
         self.failed
     }
 
+    /// Encoded bytes of the chunks stored; a repeated chunk adds nothing.
+    pub(crate) fn byte_count(&self) -> usize {
+        self.bytes
+    }
+
     /// The chunks in order once the stream is complete, otherwise nothing.
     ///
     /// ```

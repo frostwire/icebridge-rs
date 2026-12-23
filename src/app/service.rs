@@ -43,8 +43,13 @@ pub const SOFT_MAX_HOPS: i32 = 3;
 pub const TORRENT_CACHE_ENTRIES: usize = 32;
 /// Milliseconds a cached torrent stays valid.
 pub const TORRENT_CACHE_TTL_MS: u64 = 300_000;
-/// Most holders whose responses one search collects.
-pub const MAX_HOLDERS: usize = 64;
+/// Most holders whose responses one search collects (Java's `MAX_HOLDERS`).
+pub const MAX_HOLDERS: usize = 32;
+/// Response bytes one search accepts over all its holders (Java's `MAX_SEARCH_BYTES`). Each holder
+/// gets at most [`MAX_STREAM_BYTES`] of them.
+pub const MAX_SEARCH_BYTES: usize = 2 * 1024 * 1024;
+/// Response bytes all the pending searches of one node may hold together.
+pub const MAX_HELD_SEARCH_BYTES: usize = 4 * MAX_SEARCH_BYTES;
 
 /// A torrent in the local index.
 ///
@@ -174,7 +179,7 @@ pub struct Outbound {
 pub enum Event {
     /// A holder's complete, verified answer to a search.
     SearchResults {
-        /// The nonce of the search.
+        /// The nonce [`Service::search`] returned.
         nonce: [u8; 32],
         /// The key that signed the answer.
         responder: [u8; 32],
@@ -218,13 +223,13 @@ pub enum Event {
 
 /// A search this node sent and is waiting on.
 struct PendingSearch {
-    /// The signed request.
-    request: SearchRequest,
-    /// The peers it went to.
-    targets: Vec<[u8; 32]>,
-    /// One stream collector per answering holder.
-    holders: HashMap<[u8; 32], Collector>,
-    /// Bytes accepted over all holders.
+    /// The peer asked and the request it got, by that request's nonce. Every peer gets its own
+    /// nonce, as Java signs one request per peer, so an answer names the peer that was asked.
+    asked: HashMap<[u8; 32], ([u8; 32], SearchRequest)>,
+    /// One stream collector per request nonce and answering holder, kept once complete so that
+    /// a repeated chunk is recognized.
+    holders: HashMap<([u8; 32], [u8; 32]), Collector>,
+    /// Bytes stored over all holders.
     bytes: usize,
     /// When the search stops accepting answers, milliseconds.
     expires_ms: u64,
@@ -332,6 +337,13 @@ fn envelope(protocol: u16, payload: &[u8]) -> Vec<u8> {
     let n = mesh::encode(&mut out, protocol, payload).unwrap_or(0);
     out.truncate(n);
     out
+}
+
+/// The publisher of every row, when there is at least one row and they all name the same one
+/// (Java's `holderPubFromRows`).
+fn common_publisher(rows: &[Row]) -> Option<[u8; 32]> {
+    let first = rows.first()?.publisher;
+    rows.iter().all(|r| r.publisher == first).then_some(first)
 }
 
 /// The remaining hop budget a forwarded search gets (`IceBridgeTopology.clampRemainingTtl`).
@@ -1016,60 +1028,90 @@ impl<I: LocalIndex> Service<I> {
         let Some(response) = SearchResponse::from_json(body) else {
             return;
         };
-        self.searches.retain(|_, s| s.expires_ms > now_ms);
         let Ok(nonce) = <[u8; 32]>::try_from(response.nonce.as_slice()) else {
             return;
         };
-        let Some(pending) = self.searches.get_mut(&nonce) else {
+        // Anyone can send a response: one for no live search stops at this walk.
+        let Some(id) = self
+            .searches
+            .iter()
+            .find(|(_, s)| s.expires_ms > now_ms && s.asked.contains_key(&nonce))
+            .map(|(&id, _)| id)
+        else {
+            return;
+        };
+        self.searches.retain(|_, s| s.expires_ms > now_ms);
+        let held: usize = self.searches.values().map(|s| s.bytes).sum();
+        let Some(pending) = self.searches.get_mut(&id) else {
             return;
         };
         if !within_skew(wall_sec, response.timestamp) {
             return;
         }
-        let request = pending.request.clone();
-        let holder = pending
-            .targets
-            .iter()
-            .copied()
-            .chain(response.rows.iter().map(|r| r.publisher))
-            .find(|h| response.verify_for(&request, h, wall_sec));
-        let Some(holder) = holder else { return };
-        self.directory.mark_contact(&holder, now_ms);
-        if !pending.holders.contains_key(&holder) {
-            if pending.holders.len() >= MAX_HOLDERS || pending.bytes >= MAX_STREAM_BYTES {
-                return;
-            }
-            let Some(c) = Collector::new(request.limit.clamp(1, 100) as usize, MAX_STREAM_BYTES)
-            else {
-                return;
-            };
-            pending.holders.insert(holder, c);
-        }
-        let Some(collector) = pending.holders.get_mut(&holder) else {
+        let Some((asked, request)) = pending.asked.get(&nonce) else {
             return;
         };
+        // Two signature checks at most: the peer asked, then (for a forwarded answer) the one
+        // publisher all the rows name. The mesh source is not used: for a relayed message it is
+        // the forwarder's key, not the signer's.
+        let publisher = common_publisher(&response.rows).filter(|p| p != asked);
+        let holder = [Some(*asked), publisher]
+            .into_iter()
+            .flatten()
+            .find(|h| response.verify_for(request, h, wall_sec));
+        let Some(holder) = holder else { return };
+        let limit = request.limit.clamp(1, 100) as usize;
+        self.directory.mark_contact(&holder, now_ms);
+        let key = (nonce, holder);
+        let room = MAX_SEARCH_BYTES.saturating_sub(pending.bytes);
+        // Refused before a collector exists, so a response with no room takes no holder slot.
+        if body.len() > room.min(MAX_HELD_SEARCH_BYTES.saturating_sub(held)) {
+            return;
+        }
+        if !pending.holders.contains_key(&key) {
+            if pending.holders.len() >= MAX_HOLDERS {
+                return;
+            }
+            let Some(c) = Collector::new(limit, room.min(MAX_STREAM_BYTES)) else {
+                return;
+            };
+            pending.holders.insert(key, c);
+        }
+        let Some(collector) = pending.holders.get_mut(&key) else {
+            return;
+        };
+        let (was_complete, before) = (collector.is_complete(), collector.byte_count());
+        // A stream that breaks a rule stays in its slot, refused for good, as in Java.
         if !collector.add(&response, body.len()) {
             return;
         }
-        pending.bytes += body.len();
-        if collector.is_complete() {
-            let rows: Vec<Row> = collector
-                .responses()
-                .iter()
-                .flat_map(|r| r.rows.iter().cloned())
-                .collect();
-            pending.holders.remove(&holder);
-            self.events.push(Event::SearchResults {
-                nonce,
-                responder: holder,
-                rows,
-            });
+        // A repeated chunk stores nothing and is not charged.
+        pending.bytes += collector.byte_count() - before;
+        if was_complete || !collector.is_complete() {
+            return;
         }
+        let rows: Vec<Row> = collector
+            .responses()
+            .iter()
+            .flat_map(|r| r.rows.iter().cloned())
+            .collect();
+        self.events.push(Event::SearchResults {
+            nonce: id,
+            responder: holder,
+            rows,
+        });
     }
 
-    /// Search `targets`: sign a request and queue it for each. Answers arrive as
-    /// [`Event::SearchResults`] until `timeout_ms` has passed. Returns the nonce, or `None` when
-    /// the keywords or limit are invalid.
+    /// Search `targets`: sign a request for each and queue it. Answers arrive as
+    /// [`Event::SearchResults`] until `timeout_ms` has passed, one per holder and request, carrying
+    /// the returned nonce. Returns `None` when the keywords, limit or ttl are invalid.
+    ///
+    /// Each target gets its own request nonce (the first target's is the one returned), as Java
+    /// signs one request per peer. A holder reached through two targets may therefore answer
+    /// twice. An answer counts when the target asked signed it, or when every row names one
+    /// publisher and that publisher signed it (a forwarded answer). The answers of one search hold
+    /// at most [`MAX_SEARCH_BYTES`] and [`MAX_HOLDERS`] holders, and all pending searches together
+    /// at most [`MAX_HELD_SEARCH_BYTES`]; what is over is dropped.
     ///
     /// ```
     /// use icebridge::app::service::{LocalIndex, LocalTorrent, Service, ServiceConfig};
@@ -1103,26 +1145,39 @@ impl<I: LocalIndex> Service<I> {
         {
             return None;
         }
-        let mut nonce = [0u8; 32];
-        for chunk in nonce.chunks_mut(8) {
-            chunk.copy_from_slice(&self.next_random().to_be_bytes());
-        }
-        let request = SearchRequest::sign(&self.identity, keywords, limit, ttl, nonce, wall_sec);
-        let json = request.to_json();
-        for t in targets {
-            self.send_request(*t, mesh::SEARCH, json.as_bytes());
+        let id = self.random_nonce();
+        let mut asked = HashMap::new();
+        let mut seen = HashSet::new();
+        for &target in targets.iter().filter(|t| seen.insert(**t)) {
+            let nonce = if asked.is_empty() {
+                id
+            } else {
+                self.random_nonce()
+            };
+            let request =
+                SearchRequest::sign(&self.identity, keywords, limit, ttl, nonce, wall_sec);
+            self.send_request(target, mesh::SEARCH, request.to_json().as_bytes());
+            asked.insert(nonce, (target, request));
         }
         self.searches.insert(
-            nonce,
+            id,
             PendingSearch {
-                request,
-                targets: targets.to_vec(),
+                asked,
                 holders: HashMap::new(),
                 bytes: 0,
                 expires_ms: now_ms + timeout_ms,
             },
         );
-        Some(nonce)
+        Some(id)
+    }
+
+    /// Thirty-two random bytes for a search nonce.
+    fn random_nonce(&mut self) -> [u8; 32] {
+        let mut nonce = [0u8; 32];
+        for chunk in nonce.chunks_mut(8) {
+            chunk.copy_from_slice(&self.next_random().to_be_bytes());
+        }
+        nonce
     }
 
     /// Ask `target` for its catalog. The answer arrives as [`Event::Catalog`] once every page has
