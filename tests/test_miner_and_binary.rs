@@ -365,3 +365,144 @@ fn test_binary_serves_the_control_api_with_a_generated_token() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `icebridge-relay mine` creates the seed file with mode `0o600` (on Unix), leaves no temporary
+/// file behind, refuses to overwrite an existing file or dangling symlink, and checks the output
+/// path before mining.
+#[test]
+fn test_mine_creates_owner_only_seed_and_refuses_to_overwrite_before_mining() {
+    let dir = std::env::temp_dir().join(format!("icebridge-mine-safe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let seed = dir.join("identity.seed");
+
+    let out = Command::new(BIN)
+        .args(["mine", "--bits", "4", "--out"])
+        .arg(&seed)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run mine");
+    assert!(out.status.success(), "{out:?}");
+    let original = std::fs::read_to_string(&seed).expect("seed");
+    assert_eq!(original.trim().len(), 64);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&seed).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "seed file must be owner-only, got {mode:#o}");
+    }
+
+    // No stray temporary files left in the directory.
+    let entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read_dir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(entries.len(), 1, "unexpected leftover files: {entries:?}");
+
+    // Refuses to overwrite an existing seed BEFORE mining (30 bits would take minutes if mined).
+    let t0 = std::time::Instant::now();
+    let again = Command::new(BIN)
+        .args(["mine", "--bits", "30", "--out"])
+        .arg(&seed)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run mine again");
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(2),
+        "existing-file check should happen before mining"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seed).expect("seed preserved"),
+        original,
+        "existing seed file must remain untouched"
+    );
+
+    // Nonexistent parent directory is also rejected before mining.
+    let t1 = std::time::Instant::now();
+    let missing_dir = Command::new(BIN)
+        .args(["mine", "--bits", "30", "--out", "/nonexistent-dir/x.seed"])
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run mine missing dir");
+    assert_eq!(missing_dir.status.code(), Some(1));
+    assert!(
+        t1.elapsed() < std::time::Duration::from_secs(2),
+        "parent-directory check should happen before mining"
+    );
+
+    // A dangling symlink at `--out` is treated as existing and never followed or overwritten.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let link = dir.join("dangling.seed");
+        let target = dir.join("would-be-created.seed");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let res = Command::new(BIN)
+            .args(["mine", "--bits", "4", "--out"])
+            .arg(&link)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run mine on symlink");
+        assert_eq!(res.status.code(), Some(1));
+        assert!(
+            !target.exists(),
+            "dangling symlink target must not be created"
+        );
+
+        // A read-only directory leaves no target or temp file behind on write failure.
+        let ro_dir = dir.join("readonly");
+        std::fs::create_dir_all(&ro_dir).expect("ro dir");
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let ro_seed = ro_dir.join("id.seed");
+        let ro_res = Command::new(BIN)
+            .args(["mine", "--bits", "1", "--out"])
+            .arg(&ro_seed)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run mine in ro dir");
+        assert_eq!(ro_res.status.code(), Some(1));
+        assert_eq!(
+            std::fs::read_dir(&ro_dir).expect("read_dir").count(),
+            0,
+            "failed write must leave no partial or temporary file behind"
+        );
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Invalid `--bits`, `--bind` and `--difficulty` values (or flags missing a value) fail with usage
+/// status 2 instead of silently falling back to defaults.
+#[test]
+fn test_binary_rejects_invalid_bits_bind_and_difficulty_values() {
+    let seed = fixture("rust-peer");
+    let out = std::env::temp_dir().join(format!(
+        "icebridge-invalid-flag-{}.seed",
+        std::process::id()
+    ));
+    let out_s = out.to_string_lossy().into_owned();
+    for args in [
+        vec!["mine", "--bits", "abc", "--out", out_s.as_str()],
+        vec!["mine", "--bits", "-1", "--out", out_s.as_str()],
+        vec!["mine", "--out", out_s.as_str(), "--bits"],
+        vec!["run", "--seed", seed.as_str(), "--bind", "localhost:6889"],
+        vec!["run", "--seed", seed.as_str(), "--bind", "not-an-addr"],
+        vec!["run", "--seed", seed.as_str(), "--bind"],
+        vec!["run", "--seed", seed.as_str(), "--difficulty", "abc"],
+        vec!["run", "--seed", seed.as_str(), "--difficulty", "-5"],
+        vec!["run", "--seed", seed.as_str(), "--difficulty"],
+        vec!["run", "--seed", seed.as_str(), "--control"],
+    ] {
+        let status = Command::new(BIN)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("run");
+        assert_eq!(status.code(), Some(2), "{args:?}");
+    }
+    assert!(!out.exists(), "invalid --bits must not create output file");
+}

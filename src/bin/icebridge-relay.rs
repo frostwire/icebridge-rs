@@ -25,8 +25,9 @@ use icebridge::identity::Identity;
 use icebridge::miner::mine;
 use icebridge::node::{AckPolicy, Config};
 use icebridge::runtime::{spawn, App};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -78,6 +79,19 @@ impl App for Logger {
     }
 }
 
+/// The value after `--name`, distinguishing an absent flag (`Ok(None)`) from a flag given without
+/// a following value (`Err`).
+fn flag_value(args: &[String], name: &str, usage: &'static str) -> Result<Option<String>, Failure> {
+    match args.iter().position(|a| a == name) {
+        None => Ok(None),
+        Some(i) => args
+            .get(i + 1)
+            .cloned()
+            .map(Some)
+            .ok_or(Failure::Usage(usage)),
+    }
+}
+
 /// The value after `--name`.
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -94,20 +108,129 @@ enum Failure {
     Runtime(String),
 }
 
+/// Create a brand-new file with owner-only permissions (`0o600` on Unix); fails if it exists.
+fn open_new_secret(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Check that `path` does not already exist (including as a symlink) and that its parent
+/// directory exists, before spending CPU mining.
+fn preflight_seed_path(path: &Path) -> Result<(), Failure> {
+    let raw = path.to_string_lossy();
+    if path.file_name().is_none() || raw.ends_with('/') || raw.ends_with('\\') {
+        return Err(Failure::Runtime(format!(
+            "cannot write {}: invalid output path",
+            path.display()
+        )));
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(Failure::Runtime(format!(
+            "refusing to overwrite existing file: {}",
+            path.display()
+        )));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(Failure::Runtime(format!(
+            "cannot write {}: parent directory does not exist",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Write `seed` to a new file at `path` with mode `0o600` (on Unix) without overwriting an
+/// existing file and without leaving a partial file behind on failure.
+fn write_seed_exclusively(path: &Path, seed: &[u8; 32]) -> std::io::Result<()> {
+    let content = format!("{}\n", hex(seed));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = parent.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        hex(&nonce)
+    ));
+
+    let mut file = open_new_secret(&tmp)?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(file);
+
+    // `hard_link` atomically publishes the complete 0o600 file and fails with AlreadyExists if
+    // `path` (including a symlink) appeared while we were mining.
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(()),
+        // No hard links here (FAT answers EPERM on Linux, ENOTSUP on macOS): write in place, still
+        // only if the file is new, rather than lose the mined key.
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            let mut file = open_new_secret(path)?;
+            if let Err(we) = file
+                .write_all(content.as_bytes())
+                .and_then(|()| file.sync_all())
+            {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                return Err(we);
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// `mine --bits N --out FILE`: mine an identity and write its seed.
 fn mine_command(args: &[String]) -> Result<(), Failure> {
-    let bits: u32 = flag(args, "--bits")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(20);
-    let out = flag(args, "--out").ok_or(Failure::Usage(
+    let bits: u32 = match flag_value(args, "--bits", "--bits needs a non-negative integer")? {
+        None => 20,
+        Some(v) => v
+            .parse()
+            .map_err(|_| Failure::Usage("--bits needs a non-negative integer"))?,
+    };
+    let out = flag_value(
+        args,
+        "--out",
+        "usage: icebridge-relay mine --bits N --out FILE",
+    )?
+    .ok_or(Failure::Usage(
         "usage: icebridge-relay mine --bits N --out FILE",
     ))?;
+    let out_path = Path::new(&out);
+    preflight_seed_path(out_path)?;
     let mut start = [0u8; 32];
     getrandom::fill(&mut start).map_err(|e| Failure::Runtime(format!("no OS randomness: {e}")))?;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let seed = mine(bits, threads, &start)
         .ok_or_else(|| Failure::Runtime(format!("cannot mine {bits} bits")))?;
-    std::fs::write(&out, format!("{}\n", hex(&seed)))
+    write_seed_exclusively(out_path, &seed)
         .map_err(|e| Failure::Runtime(format!("cannot write {out}: {e}")))?;
     println!("{}", hex(Identity::from_seed(&seed).public()));
     Ok(())
@@ -119,13 +242,25 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| unhex_seed(&t))
         .ok_or(Failure::Usage("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--control ADDR --tokens FILE]"))?;
-    let bind = flag(args, "--bind")
-        .and_then(|v| v.parse::<SocketAddr>().ok())
-        .unwrap_or_else(|| ([0, 0, 0, 0], 6889).into());
+    let bind: SocketAddr =
+        match flag_value(args, "--bind", "--bind needs an address like 0.0.0.0:6889")? {
+            None => ([0, 0, 0, 0], 6889).into(),
+            Some(v) => v
+                .parse()
+                .map_err(|_| Failure::Usage("--bind needs an address like 0.0.0.0:6889"))?,
+        };
+    let difficulty: u32 = match flag_value(
+        args,
+        "--difficulty",
+        "--difficulty needs a non-negative integer",
+    )? {
+        None => 20,
+        Some(v) => v
+            .parse()
+            .map_err(|_| Failure::Usage("--difficulty needs a non-negative integer"))?,
+    };
     let mut cfg = Config {
-        identity_difficulty: flag(args, "--difficulty")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(20),
+        identity_difficulty: difficulty,
         ..Config::default()
     };
     if args.iter().any(|a| a == "--relay-profile") {
@@ -140,10 +275,14 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
         cfg.max_sessions = 4096;
     }
     let verbose = args.iter().any(|a| a == "--log-messages");
-    let control_addr = flag(args, "--control")
-        .map(|v| v.parse::<SocketAddr>())
-        .transpose()
-        .map_err(|_| Failure::Usage("--control needs an address like 127.0.0.1:6891"))?;
+    let control_addr = flag_value(
+        args,
+        "--control",
+        "--control needs an address like 127.0.0.1:6891",
+    )?
+    .map(|v| v.parse::<SocketAddr>())
+    .transpose()
+    .map_err(|_| Failure::Usage("--control needs an address like 127.0.0.1:6891"))?;
     let queue = Arc::new(InboundQueue::new());
     let inner: Box<dyn App> = if control_addr.is_some() {
         Box::new(QueueApp::new(Arc::clone(&queue)))
