@@ -29,6 +29,9 @@ UNRELEASED
     slots: 2 s for a first request, 5 s for a whole request or reply. New
     control::http::Timeouts and ControlServer::start_with_timeouts.
 
+  - fix(runtime): on Windows, a node bound to a LAN address answers its handle
+    and shuts down; every call into it used to wait forever.
+
   - fix(relay): invalid --bits, --bind and --difficulty values are errors
     instead of silently falling back to the defaults.
 

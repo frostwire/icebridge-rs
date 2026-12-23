@@ -189,11 +189,9 @@ impl Handle {
         } else {
             self.addr
         };
-        let local: SocketAddr = if target.is_ipv4() {
-            ([127, 0, 0, 1], 0).into()
-        } else {
-            (std::net::Ipv6Addr::LOCALHOST, 0).into()
-        };
+        // Sent from the target's own address: Windows does not deliver from loopback to a LAN address.
+        let mut local = target;
+        local.set_port(0);
         if let Ok(s) = UdpSocket::bind(local) {
             let _ = s.send_to(&[0], target);
         }
