@@ -2,7 +2,7 @@
 //! layer, against a scripted backend and against a real node.
 
 use icebridge::b64::{decode_url, encode_url};
-use icebridge::control::http::ControlServer;
+use icebridge::control::http::{ControlServer, Timeouts, MAX_CONNECTIONS};
 use icebridge::control::queue::{InboundQueue, MAX_CONSUMERS, MAX_MESSAGES, MAX_PAYLOAD_BYTES};
 use icebridge::control::runtime_backend::{QueueApp, RuntimeBackend};
 use icebridge::control::tokens::{Tokens, MAX_TOKENS, MAX_TOKEN_LENGTH};
@@ -1079,4 +1079,268 @@ fn test_the_runtime_backend_and_queue_app_cover_the_node_surface() {
     );
     assert_eq!(queue.poll(Some(&[5; 32]), 10).len(), 1);
     assert_eq!(queue.poll(None, 10).len(), 2);
+}
+
+/// At most one leading blank line before a request is tolerated; two or more (including a 32 KiB
+/// blank-line flood) are refused with 400 Bad Request.
+#[test]
+fn test_http_rejects_excessive_leading_blank_lines_and_invalid_utf8() {
+    let (api, _, _) = api(0);
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    let addr = server.local_addr();
+
+    // Two leading CRLFs are rejected immediately.
+    let two_blanks = http(
+        addr,
+        "\r\n\r\nGET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        two_blanks.starts_with("HTTP/1.1 400 Bad Request")
+            && two_blanks.contains("too many leading blank lines"),
+        "{two_blanks}"
+    );
+
+    // 32 KiB of leading newlines (2x MAX_HEAD_BYTES) is rejected instead of bypassed.
+    let mut flood = "\n".repeat(32 * 1024);
+    flood.push_str("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    let flood_reply = http(addr, &flood);
+    assert!(
+        flood_reply.starts_with("HTTP/1.1 400 Bad Request")
+            && flood_reply.contains("too many leading blank lines"),
+        "{flood_reply}"
+    );
+
+    // Non-UTF-8 bytes in a header line return 400 cleanly.
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    s.write_all(b"GET /health HTTP/1.1\r\nX-Bad: \xff\xfe\r\n\r\n")
+        .unwrap();
+    let mut reply = String::new();
+    let _ = s.read_to_string(&mut reply);
+    assert!(
+        reply.starts_with("HTTP/1.1 400 Bad Request"),
+        "expected 400 for invalid UTF-8 header: {reply:?}"
+    );
+}
+
+/// A single per-request deadline covers headers and body: trickling bytes cannot extend it.
+#[test]
+fn test_http_whole_request_deadline_stops_trickling_headers_and_body() {
+    let (api, _, _) = api(0);
+    let timeouts = Timeouts {
+        first_request: std::time::Duration::from_millis(500),
+        request: std::time::Duration::from_millis(180),
+        idle: std::time::Duration::from_secs(2),
+        write: std::time::Duration::from_millis(250),
+    };
+    let server =
+        ControlServer::start_with_timeouts("127.0.0.1:0".parse().unwrap(), api, false, timeouts)
+            .unwrap();
+    let addr = server.local_addr();
+
+    // Trickle a header one byte every 25 ms (far faster than the 180 ms deadline per byte, but
+    // slower than 180 ms overall). The server must cut off the connection.
+    {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let req = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        let start = std::time::Instant::now();
+        let mut closed_early = false;
+        for b in req {
+            if s.write_all(&[*b]).is_err() {
+                closed_early = true;
+                break;
+            }
+            if start.elapsed() > std::time::Duration::from_millis(450) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let mut reply = String::new();
+        let _ = s.read_to_string(&mut reply);
+        assert!(
+            closed_early || reply.is_empty(),
+            "trickling header should have timed out, got reply={reply:?}"
+        );
+    }
+
+    // Send headers immediately, then trickle the body one byte every 25 ms past the 180 ms deadline.
+    {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let body = format!(
+            r#"{{"targetPub":"{}","payload":"{}"}}"#,
+            pub_b64(1),
+            encode_url(b"hello")
+        );
+        let head = format!(
+            "POST /send HTTP/1.1\r\nHost: 127.0.0.1\r\nX-IceBridge-Token: tok\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        s.write_all(head.as_bytes()).unwrap();
+        let start = std::time::Instant::now();
+        let mut closed_early = false;
+        for b in body.as_bytes() {
+            if s.write_all(&[*b]).is_err() {
+                closed_early = true;
+                break;
+            }
+            if start.elapsed() > std::time::Duration::from_millis(450) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let mut reply = String::new();
+        let _ = s.read_to_string(&mut reply);
+        assert!(
+            closed_early || reply.is_empty(),
+            "trickling body should have timed out, got reply={reply:?}"
+        );
+    }
+}
+
+/// Silent and unauthenticated connections expire after the short `first_request` timeout so they
+/// cannot pin all `MAX_CONNECTIONS` slots, while an authenticated keep-alive connection survives
+/// pauses longer than `first_request` (up to `idle`).
+#[test]
+fn test_http_short_first_request_timeout_and_authenticated_keep_alive() {
+    let (api, _, _) = api(0);
+    let timeouts = Timeouts {
+        first_request: std::time::Duration::from_millis(120),
+        request: std::time::Duration::from_millis(300),
+        idle: std::time::Duration::from_secs(2),
+        write: std::time::Duration::from_millis(250),
+    };
+    let server =
+        ControlServer::start_with_timeouts("127.0.0.1:0".parse().unwrap(), api, false, timeouts)
+            .unwrap();
+    let addr = server.local_addr();
+
+    // 1. Open MAX_CONNECTIONS (64) silent sockets and keep them open on the client side; the
+    //    server must reap them after `first_request` (120 ms) so an authenticated client succeeds.
+    let mut silent = Vec::with_capacity(MAX_CONNECTIONS);
+    for _ in 0..MAX_CONNECTIONS {
+        silent.push(std::net::TcpStream::connect(addr).unwrap());
+    }
+    // Wait long enough for the accept loop (20 ms) + first_request timeout (120 ms).
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let metrics = http(
+        addr,
+        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nX-IceBridge-Token: tok\r\nConnection: close\r\n\r\n",
+    );
+    drop(silent);
+    assert!(
+        metrics.starts_with("HTTP/1.1 200 OK"),
+        "authenticated client should succeed once silent slots expire: {metrics:?}"
+    );
+
+    // 2. An unauthenticated `/health` (and percent-escaped `/%68ealth` with bogus token) must not
+    //    escalate to the long `idle` timeout.
+    for path in ["/health", "/%68ealth"] {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-IceBridge-Token: wrong\r\n\r\n"
+        )
+        .unwrap();
+        let mut buf = [0u8; 256];
+        let n = s.read(&mut buf).unwrap();
+        assert!(
+            std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .starts_with("HTTP/1.1 200 OK"),
+            "{path}"
+        );
+        // Pause past `first_request` (120 ms) but well under `idle` (2 s); server must close.
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        let n2 = s.read(&mut buf).unwrap_or(0);
+        assert_eq!(n2, 0, "unauthenticated {path} should have timed out");
+    }
+
+    // 3. An authenticated keep-alive connection survives a pause longer than `first_request`
+    //    (250 ms > 120 ms, still under `idle` = 2 s) and serves a second request on the same socket.
+    {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        s.write_all(b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nX-IceBridge-Token: tok\r\n\r\n")
+            .unwrap();
+        let mut buf = [0u8; 1024];
+        let n1 = s.read(&mut buf).unwrap();
+        assert!(std::str::from_utf8(&buf[..n1])
+            .unwrap()
+            .starts_with("HTTP/1.1 200 OK"));
+
+        std::thread::sleep(std::time::Duration::from_millis(250));
+
+        s.write_all(
+            b"GET /poll HTTP/1.1\r\nHost: 127.0.0.1\r\nX-IceBridge-Token: tok\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+        let mut second = String::new();
+        s.read_to_string(&mut second).unwrap();
+        assert!(
+            second.starts_with("HTTP/1.1 200 OK") && second.ends_with(r#"{"ok":true,"data":[]}"#),
+            "authenticated keep-alive should survive pause > first_request: {second:?}"
+        );
+    }
+}
+
+/// A stalled reader that stops draining responses hits the write timeout instead of pinning a
+/// worker thread indefinitely.
+#[test]
+fn test_http_write_timeout_releases_stalled_reader() {
+    let (api, script, _) = api(0);
+    // Populate 100 peers so each `GET /lookup?count=100` response is ~13 KiB.
+    {
+        let mut regs = script.registered.lock().unwrap();
+        for i in 0..100u8 {
+            regs.push(PeerRecord::new(
+                [i; 32],
+                format!("198.51.100.{}", i % 250),
+                6889,
+                Role::Both,
+                1_700_000_000_000,
+                Some("7.1.6".into()),
+            ));
+        }
+    }
+    let timeouts = Timeouts {
+        first_request: std::time::Duration::from_millis(500),
+        request: std::time::Duration::from_millis(500),
+        idle: std::time::Duration::from_secs(2),
+        write: std::time::Duration::from_millis(100),
+    };
+    let server =
+        ControlServer::start_with_timeouts("127.0.0.1:0".parse().unwrap(), api, false, timeouts)
+            .unwrap();
+    let addr = server.local_addr();
+
+    // Pipeline enough large responses (~4 MiB total) to fill the kernel TCP send/receive buffers
+    // without reading a single byte back.
+    let mut stalled = std::net::TcpStream::connect(addr).unwrap();
+    stalled
+        .set_write_timeout(Some(std::time::Duration::from_millis(200)))
+        .unwrap();
+    let req =
+        b"GET /lookup?count=100 HTTP/1.1\r\nHost: 127.0.0.1\r\nX-IceBridge-Token: tok\r\n\r\n";
+    for _ in 0..320 {
+        if stalled.write_all(req).is_err() {
+            break;
+        }
+    }
+    // Wait past `write` (100 ms); the server must close the stalled connection cleanly rather than
+    // hanging forever, and must continue serving fresh connections.
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let health = http(
+        addr,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(health.starts_with("HTTP/1.1 200 OK"), "{health:?}");
+    drop(stalled);
 }

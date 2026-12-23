@@ -4,6 +4,10 @@ UNRELEASED
     duplicate keys are found in O(n log n); a 256 KiB message with many keys
     blocked the node for half a second.
 
+  - fix(control): silent or slow connections no longer hold the 64 connection
+    slots: 2 s for a first request, 5 s for a whole request or reply. New
+    control::http::Timeouts and ControlServer::start_with_timeouts.
+
 0.0.4 (2026-12-16)
 
   - Upgrade the optional rendezvous driver to frostwire-dht 0.2.0.
