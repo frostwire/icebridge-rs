@@ -82,6 +82,14 @@ const FRAG_HEADER_SIZE: usize = 12;
 pub const MAX_MESH_HOP_TTL: u8 = 6;
 /// A path challenge must be answered within this time.
 const PATH_CHALLENGE_NS: u64 = 5_000_000_000;
+/// Unfinished inbound handshakes kept for one peer key. The oldest makes way for a new one, so a
+/// replayed HELLO cannot hold the place a restarted peer needs.
+const MAX_HANDSHAKES_PER_KEY: usize = 4;
+/// How far a key that already has a session may go past the session cap and the subnet cap while
+/// it replaces that session. At the limit the oldest unfinished inbound handshake is dropped.
+const MAX_REPLACEMENT_OVERFLOW: usize = 32;
+/// HELLO_ACKs one dial may have checked: a peer answers each of our few HELLOs once.
+const MAX_ACKS_PER_DIAL: u8 = 16;
 /// Mesh forwarding fan-out.
 const MESH_BROADCAST_FANOUT: usize = 6;
 
@@ -97,7 +105,8 @@ const MESH_BROADCAST_FANOUT: usize = 6;
 pub struct Config {
     /// Leading zero bits of `SHA-1(pub)` a peer must show (FrostWire's mint is 20). 0 disables.
     pub identity_difficulty: u32,
-    /// Most sessions (capped at 4096).
+    /// Most sessions (capped at 4096). A peer replacing its own session may pass it by 32 for the
+    /// length of the handshake.
     pub max_sessions: usize,
     /// The UDP endpoint the driver bound, so the node recognises traffic addressed to itself.
     pub local_addr: Option<SocketAddr>,
@@ -252,6 +261,8 @@ pub struct Node {
     sessions: SessionMap,
     /// Session ids by remote address.
     by_addr: HashMap<SocketAddr, u64>,
+    /// Last number given out by `next_order`.
+    handshake_order: u64,
     /// Session ids by peer key.
     by_pub: HashMap<[u8; 32], Vec<u64>>,
     /// Fragment reassembly, keyed by (connection id, group id).
@@ -262,6 +273,8 @@ pub struct Node {
     hello_in: RateLimiter<()>,
     /// Outbound HELLOs overall.
     hello_out: RateLimiter<()>,
+    /// HELLO_ACKs answering our own dials, apart from what strangers can use up.
+    hello_ack_in: RateLimiter<()>,
     /// Authenticated packets overall.
     packet_global: RateLimiter<()>,
     /// Retained packets and bytes across sessions.
@@ -366,11 +379,13 @@ impl Node {
             cfg,
             sessions: HashMap::with_hasher(SeededState(seed | 1)),
             by_addr: HashMap::new(),
+            handshake_order: 0,
             by_pub: HashMap::new(),
             reassembler: Reassembler::new(),
             hello_per_ip: RateLimiter::new(10.0, 2.0, 4096, 60_000),
             hello_in: RateLimiter::new(200.0, 50.0, 1, 60_000),
             hello_out: RateLimiter::new(200.0, 50.0, 1, 60_000),
+            hello_ack_in: RateLimiter::new(200.0, 50.0, 1, 60_000),
             packet_global: RateLimiter::new(packet_rate, packet_rate, 1, 60_000),
             totals: Totals::default(),
             timers: BTreeSet::new(),
@@ -816,6 +831,7 @@ impl Node {
             host.wall_ms() / 1000,
         );
         let mut session = Session::new(cid, address, expected, true, now_ms);
+        session.created_order = self.next_order();
         session.hello = Some(Box::new(hello));
         self.sessions.insert(cid, session);
         self.by_addr.insert(address, cid);
@@ -836,9 +852,6 @@ impl Node {
         if let Some(d) = s.deadline_ms.take() {
             self.timers.remove(&(d, cid));
         }
-        if self.by_addr.get(&s.remote_addr) == Some(&cid) {
-            self.by_addr.remove(&s.remote_addr);
-        }
         if let Some(p) = s.remote_pub() {
             if let Some(ids) = self.by_pub.get_mut(p) {
                 ids.retain(|&i| i != cid);
@@ -846,6 +859,9 @@ impl Node {
                     self.by_pub.remove(p);
                 }
             }
+        }
+        if self.by_addr.get(&s.remote_addr) == Some(&cid) {
+            self.by_addr.remove(&s.remote_addr);
         }
         self.reassembler.remove_where(|k| k.0 == cid);
         s.clear(&mut self.totals);
@@ -861,13 +877,17 @@ impl Node {
         self.newest(self.by_pub.get(peer)?)
     }
 
-    /// Pick the best session among `ids`.
+    /// Pick the best session among `ids` to send on. An unfinished inbound handshake is never
+    /// picked: it may be a replayed HELLO, and what is queued on it would be lost.
     fn newest(&self, ids: &[u64]) -> Option<u64> {
         let mut best: Option<&Session> = None;
         for id in ids {
             let Some(s) = self.sessions.get(id) else {
                 continue;
             };
+            if !s.authenticated && !s.initiator {
+                continue;
+            }
             let better = match best {
                 None => true,
                 Some(b) if s.authenticated != b.authenticated => s.authenticated,
@@ -901,13 +921,15 @@ impl Node {
 
     /// Whether another session from this address's subnet is allowed.
     fn within_subnet_limit(&self, address: &SocketAddr, migrating: Option<u64>) -> bool {
-        let prefix = subnet_prefix(&address.ip());
-        let count = self
-            .sessions
+        self.subnet_count(subnet_prefix(&address.ip()), migrating) < MAX_SESSIONS_PER_SUBNET
+    }
+
+    /// Sessions from one subnet, not counting `migrating`.
+    fn subnet_count(&self, prefix: ([u8; 8], u8), migrating: Option<u64>) -> usize {
+        self.sessions
             .values()
             .filter(|s| Some(s.cid) != migrating && subnet_prefix(&s.remote_addr.ip()) == prefix)
-            .count();
-        count < MAX_SESSIONS_PER_SUBNET
+            .count()
     }
 
     /// Whether `count` packets of `bytes` retained bytes fit in the session and globally.
@@ -945,10 +967,33 @@ impl Node {
         false
     }
 
-    /// Rate limits for an inbound handshake packet.
+    /// Rate limits for an inbound HELLO. A source over its own quota is refused before it can
+    /// take from the budget all sources share, and gets no bucket until that budget admits it.
     fn allow_hello(&mut self, sender: &SocketAddr, now_ms: u64) -> bool {
-        let ok = self.hello_in.try_acquire((), now_ms)
-            && self.hello_per_ip.try_acquire(sender.ip(), now_ms);
+        let ip = sender.ip();
+        let ok = self.hello_per_ip.has_token(&ip, now_ms)
+            && self.hello_in.try_acquire((), now_ms)
+            && self.hello_per_ip.try_acquire(ip, now_ms);
+        if !ok {
+            self.metrics.hello_rejected += 1;
+        }
+        ok
+    }
+
+    /// Admission for a HELLO_ACK: only the answer to a dial of ours still in progress, which is
+    /// then charged to a budget of its own. Anything else costs no token.
+    fn allow_hello_ack(&mut self, cid: u64, sender: &SocketAddr, now_ms: u64) -> bool {
+        let Some(s) = self.sessions.get_mut(&cid) else {
+            self.metrics.hello_rejected += 1;
+            return false;
+        };
+        if !s.initiator || s.authenticated || s.remote_addr != *sender {
+            return false;
+        }
+        // Not the per-source limit: strangers behind the same address, or spoofing a full table
+        // of others, must not be able to refuse the answer we asked for.
+        let ok = s.acks_heard < MAX_ACKS_PER_DIAL && self.hello_ack_in.try_acquire((), now_ms);
+        s.acks_heard = s.acks_heard.saturating_add(1);
         if !ok {
             self.metrics.hello_rejected += 1;
         }
@@ -1198,12 +1243,14 @@ impl Node {
             body: view.payload(),
         };
         if handshake_unsigned(ty) {
-            if pkt.seq != 0 || pkt.ack != 0 || !self.allow_hello(&from, now_ms) {
+            if pkt.seq != 0 || pkt.ack != 0 {
                 return;
             }
             if ty == PacketType::Hello {
-                self.handle_hello(host, pkt, from);
-            } else {
+                if self.allow_hello(&from, now_ms) {
+                    self.handle_hello(host, pkt, from);
+                }
+            } else if self.allow_hello_ack(pkt.cid, &from, now_ms) {
                 self.handle_hello_ack(host, pkt, from);
             }
             return;
@@ -1509,69 +1556,194 @@ impl Node {
                 return;
             }
         }
-        let replace_stale = outbound
-            .and_then(|c| self.sessions.get(&c))
-            .is_some_and(|o| o.authenticated || self.handshake_stalled(o));
+        // A dial of ours to this address that has not finished is a simultaneous open: the lower
+        // key stays the initiator, unless its HELLO has gone unanswered.
         if let Some(o) = outbound.and_then(|c| self.sessions.get(&c)) {
-            if !replace_stale && (!o.initiator || me.as_slice() < peer.as_slice()) {
+            if !o.authenticated && !self.handshake_stalled(o) && me.as_slice() < peer.as_slice() {
                 return;
             }
         }
-        let same_pub = self.sessions_for_pub(&peer);
-        if outbound.is_none() && same_pub.is_empty() && !self.can_create(&from) {
+        // Nothing is dropped or moved here: a HELLO can be replayed by anyone who was sent one,
+        // so that waits until the new association authenticates (`supersede`).
+        if !self.admit(&from, &peer) {
             self.metrics.hello_rejected += 1;
             return;
         }
-        let donor = outbound.or_else(|| self.newest(&same_pub));
         let mut nonce = [0u8; 32];
         host.fill_random(&mut nonce);
         let ack = some_or!(auth::build_ack(&self.identity, pkt.cid, hello, &nonce));
         let mut session = Session::new(pkt.cid, from, Some(peer), false, now_ms);
+        session.created_order = self.next_order();
         let mut hello_box = Box::new([0u8; auth::HELLO_PAYLOAD_LENGTH]);
         hello_box.copy_from_slice(hello);
         session.transcript = Some(auth::transcript(hello, &ack));
         session.hello = Some(hello_box);
         session.ack = Some(Box::new(ack));
-        // Carry unacknowledged data over from the association being replaced.
-        let mut moved: Vec<(PacketType, Vec<u8>, u64)> = Vec::new();
-        if let Some(d) = donor.and_then(|c| self.sessions.get(&c)) {
-            for p in d.pending().filter(|p| p.sequence != 0) {
-                moved.push((p.ty, p.payload.clone(), p.first_sent_ms));
-            }
-        }
-        if let Some(o) = outbound {
-            self.drop_session(o);
-        }
-        for stale in same_pub {
-            self.drop_session(stale);
-        }
-        let mut scratch = Totals::default();
-        for (ty, payload, first) in moved {
-            let Some(seq) = session.next_local_sequence() else {
-                break;
-            };
-            session.add_pending(
-                Pending {
-                    ty,
-                    sequence: seq,
-                    ack_through: 0,
-                    payload,
-                    wire: Vec::new(),
-                    sent: false,
-                    first_sent_ms: first,
-                    last_sent_ms: first,
-                    retries: 0,
-                },
-                &mut scratch,
-            );
-        }
-        self.totals.bytes += scratch.bytes;
-        self.totals.packets += scratch.packets;
+        // Not in `by_addr` until it authenticates: it must not capture data sent to this
+        // address, nor stop a dial or another HELLO.
         self.sessions.insert(pkt.cid, session);
-        self.by_addr.insert(from, pkt.cid);
         self.by_pub.entry(peer).or_default().push(pkt.cid);
         self.send_plain(host, from, PacketType::HelloAck, pkt.cid, &ack);
         self.reschedule(pkt.cid);
+    }
+
+    /// Drop a session and return the messages it had not delivered.
+    fn retire(&mut self, cid: u64) -> Vec<Vec<Pending>> {
+        let s = some_or!(self.sessions.get_mut(&cid), Vec::new());
+        let data = s.take_data(&mut self.totals);
+        self.drop_session(cid);
+        data
+    }
+
+    /// Make room for one more inbound handshake of `peer`, or refuse it.
+    ///
+    /// A new key must fit the session and subnet caps. A key that already has a session may pass
+    /// them by [`MAX_REPLACEMENT_OVERFLOW`], so that a restarted peer can reconnect to a full
+    /// table: there are never more than `max_sessions + 32` sessions, or 288 from one subnet.
+    /// An unfinished inbound handshake never holds data, so dropping one loses nothing.
+    fn admit(&mut self, from: &SocketAddr, peer: &[u8; 32]) -> bool {
+        let known = self.by_pub.contains_key(peer);
+        let mine = self.sessions_for_pub(peer);
+        let waiting: Vec<u64> = mine.into_iter().filter(|&c| self.is_waiting(c)).collect();
+        let excess = (waiting.len() + 1).saturating_sub(MAX_HANDSHAKES_PER_KEY);
+        for c in waiting.into_iter().take(excess) {
+            self.drop_session(c);
+        }
+        if self.can_create(from) {
+            return true;
+        }
+        if !known {
+            return false;
+        }
+        while self.sessions.len() >= self.max_sessions + MAX_REPLACEMENT_OVERFLOW {
+            let oldest = some_or!(self.oldest_waiting(None), false);
+            self.drop_session(oldest);
+        }
+        let prefix = subnet_prefix(&from.ip());
+        while self.subnet_count(prefix, None) >= MAX_SESSIONS_PER_SUBNET + MAX_REPLACEMENT_OVERFLOW
+        {
+            let oldest = some_or!(self.oldest_waiting(Some(prefix)), false);
+            self.drop_session(oldest);
+        }
+        true
+    }
+
+    /// Whether `cid` is an inbound handshake that has not finished.
+    fn is_waiting(&self, cid: u64) -> bool {
+        self.sessions
+            .get(&cid)
+            .is_some_and(|s| !s.authenticated && !s.initiator)
+    }
+
+    /// The oldest unfinished inbound handshake, from one subnet when `prefix` is given.
+    fn oldest_waiting(&self, prefix: Option<([u8; 8], u8)>) -> Option<u64> {
+        self.sessions
+            .values()
+            .filter(|s| !s.authenticated && !s.initiator)
+            .filter(|s| prefix.is_none_or(|p| subnet_prefix(&s.remote_addr.ip()) == p))
+            .min_by_key(|s| (s.created_ms, s.cid))
+            .map(|s| s.cid)
+    }
+
+    /// Queue messages taken from replaced associations on `cid`, which has none of its own yet:
+    /// oldest first, renumbered. Only whole messages: the first that does not fit ends the move,
+    /// so the sequence numbers stay contiguous and no fragment group is cut.
+    fn adopt(&mut self, cid: u64, mut messages: Vec<Vec<Pending>>) {
+        messages.sort_by_key(|m| m.first().map(|p| p.first_sent_ms));
+        for message in messages {
+            let bytes = message
+                .iter()
+                .map(|p| Pending::retained_cost(p.payload.len()))
+                .sum();
+            if !self.can_queue(Some(cid), message.len(), bytes) {
+                return;
+            }
+            let s = some_or!(self.sessions.get_mut(&cid));
+            for p in message {
+                let sequence = some_or!(s.next_local_sequence());
+                let fresh = Pending {
+                    sequence,
+                    ack_through: 0,
+                    wire: Vec::new(),
+                    sent: false,
+                    last_sent_ms: p.first_sent_ms,
+                    retries: 0,
+                    ..p
+                };
+                s.add_pending(fresh, &mut self.totals);
+            }
+        }
+    }
+
+    /// Whether the inbound handshake `cid` lost a simultaneous open: we hold the lower key and
+    /// our own dial to this peer is already answered, or finished while the handshake was under
+    /// way. The lower key's dial is the association both ends keep, so this one is not finished.
+    /// The peer then never sends on it, and drops it when our HELLO_FINISH reaches it.
+    fn crossed_our_dial(&self, cid: u64) -> bool {
+        let s = some_or!(self.sessions.get(&cid), false);
+        let peer = *some_or!(s.remote_pub(), false);
+        *self.identity.public() < peer
+            && self.sessions_for_pub(&peer).iter().any(|c| {
+                self.sessions.get(c).is_some_and(|o| {
+                    o.initiator
+                        && o.ack.is_some()
+                        && (!o.authenticated || o.authenticated_order > s.created_order)
+                })
+            })
+    }
+
+    /// The inbound handshake `cid` authenticated: its peer holds the private key and wants this
+    /// association, so it replaces every other one with that key, and takes over their data.
+    fn supersede(&mut self, cid: u64) {
+        let s = some_or!(self.sessions.get(&cid));
+        let (address, peer) = (s.remote_addr, s.remote_pub().copied());
+        let peer = some_or!(peer);
+        // A dial to this address by address alone is not yet indexed under the peer's key.
+        let anonymous = self.by_addr.get(&address).copied().filter(|c| {
+            self.sessions
+                .get(c)
+                .is_some_and(|o| o.remote_pub().is_none())
+        });
+        let old: Vec<u64> = self
+            .sessions_for_pub(&peer)
+            .into_iter()
+            .chain(anonymous)
+            .filter(|&c| c != cid)
+            .collect();
+        let moved = old.into_iter().flat_map(|c| self.retire(c)).collect();
+        self.adopt(cid, moved);
+        let taken = self
+            .by_addr
+            .get(&address)
+            .and_then(|c| self.sessions.get(c))
+            .is_some_and(|o| o.authenticated);
+        if !taken {
+            self.by_addr.insert(address, cid);
+        }
+    }
+
+    /// Our dial `cid` authenticated: drop the handshakes its peer began before we dialed. A late or
+    /// replayed HELLO_FINISH for one of them would otherwise replace this newer association. They
+    /// hold no data. A handshake that began after our dial stays: the peer may have
+    /// restarted.
+    fn forget_older_handshakes(&mut self, cid: u64) {
+        let dial = some_or!(self.sessions.get(&cid));
+        let (dialed, peer) = (dial.created_order, dial.remote_pub().copied());
+        for c in self.sessions_for_pub(&some_or!(peer)) {
+            let older = self
+                .sessions
+                .get(&c)
+                .is_some_and(|s| s.created_order < dialed);
+            if older && self.is_waiting(c) {
+                self.drop_session(c);
+            }
+        }
+    }
+
+    /// The next number in the order of handshake events: sessions created and authenticated.
+    fn next_order(&mut self) -> u64 {
+        self.handshake_order += 1;
+        self.handshake_order
     }
 
     /// Whether our own HELLO was retransmitted and still unanswered.
@@ -1634,10 +1806,17 @@ impl Node {
         }
         let initiator = s.initiator;
         if pkt.ty == PacketType::HelloFinish && !initiator {
-            if !s.authenticated {
+            let done = s.authenticated;
+            if !done && self.crossed_our_dial(pkt.cid) {
+                return;
+            }
+            if !done {
+                let order = self.next_order();
                 if let Some(s) = self.sessions.get_mut(&pkt.cid) {
                     s.authenticate(now_ms);
+                    s.authenticated_order = order;
                 }
+                self.supersede(pkt.cid);
                 self.learn_endpoint(host, pkt.cid);
             }
             self.send_protected(
@@ -1655,10 +1834,13 @@ impl Node {
             self.reschedule(pkt.cid);
         } else if pkt.ty == PacketType::HelloReady && initiator {
             if !s.authenticated {
+                let order = self.next_order();
                 if let Some(s) = self.sessions.get_mut(&pkt.cid) {
                     s.authenticate(now_ms);
+                    s.authenticated_order = order;
                     s.remove_pending(0, &mut self.totals);
                 }
+                self.forget_older_handshakes(pkt.cid);
                 self.learn_endpoint(host, pkt.cid);
             }
             self.flush(host, pkt.cid);

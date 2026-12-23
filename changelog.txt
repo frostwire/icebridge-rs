@@ -1,5 +1,12 @@
 UNRELEASED
 
+  - security(node): a replayed HELLO no longer tears down a live session or
+    captures its data. An association is replaced only once the new handshake
+    has proved the peer's key.
+
+  - security(node): junk or spoofed handshake packets no longer lock out other
+    handshakes or the node's own dials.
+
   - security(json): a document holds at most json::MAX_ITEMS (16384) values and
     duplicate keys are found in O(n log n); a 256 KiB message with many keys
     blocked the node for half a second.
@@ -15,12 +22,18 @@ UNRELEASED
     chunks nothing. Budgets are now as in FrostWire: 32 holders (MAX_HOLDERS
     was 64) and 2 MiB per search, and 8 MiB over all searches.
 
+  - fix(node): a peer that restarts with data queued for it receives whole
+    messages in order; a half-sent message no longer blocks those behind it.
+
   - fix(control): silent or slow connections no longer hold the 64 connection
     slots: 2 s for a first request, 5 s for a whole request or reply. New
     control::http::Timeouts and ControlServer::start_with_timeouts.
 
   - fix(relay): invalid --bits, --bind and --difficulty values are errors
     instead of silently falling back to the defaults.
+
+  - change(node): a peer replacing its session may exceed the session and
+    subnet caps, by at most 32 sessions in total.
 
 0.0.4 (2026-12-16)
 

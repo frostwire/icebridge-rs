@@ -89,6 +89,10 @@ fn test_chaos_never_corrupts_delivery_or_breaks_bounds() {
                     replaced || rounds.len() == sorted.len(),
                     "seed {seed}: duplicates without a replaced association {rounds:?}"
                 );
+                assert!(
+                    replaced || rounds == sorted,
+                    "seed {seed}: out of order without a replaced association {rounds:?}"
+                );
             }
             assert!(sim.machines[m].node.session_count() <= 3);
         }

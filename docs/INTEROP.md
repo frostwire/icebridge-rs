@@ -45,6 +45,20 @@ on every push and nightly:
   just a value at or above 2^31 and is rejected like any index at or above the fragment total.
 * Java never sends a HELLO_ACK for a second HELLO from a different address, only for a repeat from
   the address that opened the session; the Rust node does the same.
+* A HELLO carries no destination address, so it can be replayed. Java replaces an authenticated
+  association as soon as a fresh HELLO arrives; the Rust node answers it but keeps the old one, and
+  moves its queue only when the new one authenticates (HELLO_FINISH). The unsent tail of a fragmented
+  message whose head was already acknowledged is not moved.
+  An unfinished inbound handshake never carries data and is not the session of its address.
+* One association per peer: an inbound handshake that authenticates replaces every other session
+  with that key. After a lossy simultaneous open the node with the lower key does not finish the
+  inbound handshake while its own dial is answered, so both ends keep the lower key's dial. Java
+  keeps it too, because it drops its own dial when it answers a HELLO.
+* A key that already has a session may pass the session and subnet caps by 32 while it replaces
+  it. Java lets such a key pass them without a bound.
+* A source over its own HELLO quota takes nothing from the global HELLO budget, and HELLO_ACKs are
+  admitted only for a dial in progress, from a budget of their own. Java charges the global budget
+  first, for every HELLO and HELLO_ACK.
 * Application messages are IBP1 envelopes inside rUDP DATA payloads. The Rust `Service` unwraps and
   wraps them itself; answers go to the requester's key through the registry, as in Java, so a
   loopback peer that opened the session must still be registered (loopback endpoints are not

@@ -114,11 +114,17 @@ fn test_a_session_replaced_inside_a_burst_does_not_honour_stale_verdicts() {
     let mut again = common::RawPeer::new(50, addr(50, 7001), 0xBEEF, node_pub);
     let secs = 1_764_806_400 + (sim.now_ns - 1_000_000_000) / 1_000_000_000;
     let hello = again.hello_datagram(Some(&node_pub), secs);
-    // Old-association data, then the peer's new HELLO (which replaces the association), then old
-    // data again: the packets after the replacement belong to a dead session and must not land.
+    let out = sim.inject(n, again.addr, &hello);
+    assert!(again.accept_ack(&out[0].1));
+    // Old-association data, then the FINISH of the peer's new HELLO (which replaces the
+    // association), then old data again: the packets after the replacement belong to a dead
+    // session and must not land.
     let burst = vec![
         (peer.addr, peer.protected(PacketType::Data, 1, 0, b"before")),
-        (again.addr, hello),
+        (
+            again.addr,
+            again.protected(PacketType::HelloFinish, 0, 0, &[]),
+        ),
         (
             peer.addr,
             peer.protected(PacketType::Data, 2, 0, b"after replacement"),

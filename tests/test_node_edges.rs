@@ -63,20 +63,26 @@ fn test_two_associations_of_one_peer_prefer_the_authenticated_one() {
     let node_pub = sim.public(n);
     let mut done = RawPeer::new(50, addr(50, 7000), 1, node_pub);
     sim.raw_handshake(n, &mut done, true);
-    // A half-open association from the same key at another port replaces nothing yet: the HELLO
-    // replaces the old association (same identity), so exactly one remains either way.
+    // A half-open association from the same key at another port replaces nothing until it
+    // authenticates.
     let mut half = RawPeer::new(50, addr(50, 7002), 2, node_pub);
     let secs = 1_764_806_400 + (sim.now_ns - 1_000_000_000) / 1_000_000_000;
     let hello = half.hello_datagram(Some(&node_pub), secs);
     assert_eq!(sim.inject(n, half.addr, &hello).len(), 1);
-    assert_eq!(sim.machines[n].node.session_count(), 1);
-    // Data to that peer goes to the surviving association.
+    assert_eq!(sim.machines[n].node.session_count(), 2);
+    // Data to that peer goes to the authenticated association.
     let p = done.public();
     sim.machines[n]
         .node
         .registry_mut()
         .learn_observed_endpoint(p, "10.50.0.1", 7002, 1);
-    assert!(sim.with(n, |nd, h| nd.deliver(h, &p, b"to whichever lives")));
+    let out = {
+        let m = &mut sim.machines[n];
+        assert!(m.node.deliver(&mut m.host, &p, b"to the live one"));
+        std::mem::take(&mut m.host.outbox)
+    };
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0, done.addr);
 }
 
 #[test]
@@ -90,6 +96,9 @@ fn test_replacing_an_association_does_not_leak_queue_accounting() {
         let hello = peer.hello_datagram(Some(&node_pub), secs);
         let out = sim.inject(n, peer.addr, &hello);
         assert_eq!(out.len(), 1, "round {round}");
+        assert!(peer.accept_ack(&out[0].1), "round {round}");
+        let finish = peer.protected(PacketType::HelloFinish, 0, 0, &[]);
+        sim.inject(n, peer.addr, &finish);
         sim.run_for(100);
     }
     assert_eq!(sim.machines[n].node.session_count(), 1);

@@ -6,6 +6,7 @@ use common::{addr, easy, plain, RawPeer, Sim};
 use icebridge::node::Config;
 use icebridge::wire::packet::PacketType;
 use icebridge::wire::relay;
+use std::net::SocketAddr;
 
 fn setup() -> (Sim, usize, RawPeer) {
     let mut sim = Sim::new(9);
@@ -353,4 +354,253 @@ fn test_a_duplicate_clears_the_owed_acknowledgement() {
     m.host.now_ns = now;
     m.node.on_timeout(&mut m.host);
     assert!(m.host.outbox.is_empty(), "nothing left to acknowledge");
+}
+
+/// One source flooding unsigned junk, as HELLOs or as answers to handshakes nobody started, stops
+/// neither an inbound handshake nor the node's own dial.
+#[test]
+fn test_junk_handshake_packets_from_one_source_lock_nobody_out() {
+    for ty in [PacketType::Hello, PacketType::HelloAck] {
+        for node_dials in [false, true] {
+            let mut sim = Sim::new(90);
+            let a = sim.add(1, easy());
+            let b = sim.add(2, easy());
+            let junk = plain(ty, 9, &[]);
+            let attacker = addr(66, 6889);
+            for _ in 0..400 {
+                sim.inject(b, attacker, &junk);
+            }
+            let (from, to) = if node_dials { (b, a) } else { (a, b) };
+            let (target, key) = (sim.machines[to].addr, sim.public(to));
+            sim.with(from, |n, h| n.probe(h, target, false));
+            for _ in 0..300 {
+                sim.inject(b, attacker, &junk);
+                sim.run_for(10);
+            }
+            assert!(
+                sim.machines[from].node.is_established(&key),
+                "{ty:?} node_dials={node_dials}"
+            );
+            assert!(sim.machines[b].node.metrics().hello_rejected >= 390);
+        }
+    }
+}
+
+/// Junk HELLOs from hundreds of spoofed sources can use up the budget for inbound handshakes, but
+/// not the one for answers to the node's own dials.
+#[test]
+fn test_spoofed_hello_flood_does_not_stop_our_own_dial() {
+    let mut sim = Sim::new(91);
+    let a = sim.add(1, easy());
+    let b = sim.add(2, easy());
+    let junk = plain(PacketType::Hello, 9, &[]);
+    let spoofed = |i: u32| std::net::SocketAddr::from(([172, 16, (i >> 8) as u8, i as u8], 6889));
+    for i in 0..400 {
+        sim.inject(b, spoofed(i), &junk);
+    }
+    let (a_addr, a_pub) = (sim.machines[a].addr, sim.public(a));
+    sim.with(b, |n, h| n.probe(h, a_addr, false));
+    for i in 400..700 {
+        sim.inject(b, spoofed(i), &junk);
+        sim.run_for(10);
+    }
+    assert!(sim.machines[b].node.is_established(&a_pub));
+}
+
+/// Junk HELLOs from another port of the address we dial do not get its answer refused.
+#[test]
+fn test_a_neighbour_behind_the_same_address_cannot_block_our_dial() {
+    let mut sim = Sim::new(103);
+    let a = sim.add_at(addr(1, 6889), 1, easy());
+    let shared_ip = [203, 0, 113, 5];
+    let honest_b_addr = SocketAddr::from((shared_ip, 6889));
+    let noisy_neighbor = SocketAddr::from((shared_ip, 5000));
+    let b = sim.add_at(honest_b_addr, 2, easy());
+    let pb = sim.public(b);
+
+    let junk = plain(PacketType::Hello, 999, &[]);
+    // Neighbor drains hello_per_ip for shared_ip.
+    for _ in 0..20 {
+        sim.with(a, |n, h| n.on_datagram(h, noisy_neighbor, &junk));
+    }
+    // Now A dials honest B behind the same IP while neighbor keeps sending at 10 pkt/s.
+    sim.with(a, |n, h| n.probe(h, honest_b_addr, false));
+    for _ in 0..200 {
+        sim.with(a, |n, h| n.on_datagram(h, noisy_neighbor, &junk));
+        sim.run_for(100);
+    }
+
+    assert!(
+        sim.machines[a].node.is_established(&pb),
+        "dial to honest peer behind shared IP starved by neighbor's junk HELLOs"
+    );
+}
+
+/// A spoofed flood that fills the per-address limiter table does not get the answer to our own
+/// dial refused.
+#[test]
+fn test_a_full_per_address_table_does_not_block_our_dial() {
+    let mut sim = Sim::new(104);
+    let a = sim.add_at(addr(1, 6889), 1, easy());
+    let b = sim.add_at(addr(99, 6889), 2, easy());
+    let b_addr = sim.machines[b].addr;
+    let pb = sim.public(b);
+    let junk = plain(PacketType::Hello, 7, &[]);
+    let spoofed = |i: u32| SocketAddr::from(([172, 16, (i >> 8) as u8, i as u8], 6889));
+
+    // Seed cleanup timer at t = 1_000 ms (next_cleanup_ms = 61_000 ms).
+    sim.with(a, |n, h| n.on_datagram(h, spoofed(0), &junk));
+    // Send 4096 distinct IPs over ~79 s at 1 every 20 ms (50/s = hello_in refill).
+    // At t = 61_000 ms all buckets have age <= 60_000 ms so 0 are evicted, next_cleanup_ms = 121_000.
+    // By t = 83_000 ms all 4096 buckets are filled and stay full until 121_000 ms.
+    for i in 1..4100u32 {
+        sim.run_for(20);
+        sim.with(a, |n, h| n.on_datagram(h, spoofed(i), &junk));
+    }
+
+    // Now A dials honest B at a fresh IP.
+    sim.with(a, |n, h| n.probe(h, b_addr, false));
+    sim.run_for(20_000);
+
+    assert!(
+        sim.machines[a].node.is_established(&pb),
+        "outbound dial starved because spoofed HELLO flood filled hello_per_ip"
+    );
+}
+
+/// A dialled endpoint that answers with junk uses up only its own dial's allowance, not the one
+/// other dials are answered from.
+#[test]
+fn test_one_dialled_endpoint_cannot_use_up_the_answer_budget() {
+    let mut sim = Sim::new(92);
+    let a = sim.add(1, easy());
+    let b = sim.add(2, easy());
+    let bad = addr(66, 6889);
+    let hello = {
+        let m = &mut sim.machines[a];
+        m.host.now_ns = sim.now_ns;
+        m.node.connect(&mut m.host, bad).expect("dial");
+        std::mem::take(&mut m.host.outbox).remove(0).1
+    };
+    let cid = icebridge::wire::packet::PacketView::decode(&hello)
+        .expect("hello")
+        .connection_id();
+    for _ in 0..1_000 {
+        sim.inject(a, bad, &plain(PacketType::HelloAck, cid, &[1; 192]));
+    }
+    let (b_addr, b_pub) = (sim.machines[b].addr, sim.public(b));
+    sim.with(a, |n, h| n.probe(h, b_addr, false));
+    sim.run_for(100);
+    assert!(sim.machines[a].node.is_established(&b_pub));
+}
+
+/// A HELLO from a new process of the key `seed`, then, when `finish`, the rest of its handshake.
+fn hello_from(
+    sim: &mut Sim,
+    node: usize,
+    seed: [u8; 32],
+    from: std::net::SocketAddr,
+    cid: u64,
+    finish: bool,
+) {
+    let node_pub = sim.public(node);
+    let mut peer = RawPeer::new(1, from, cid, node_pub);
+    peer.id = icebridge::identity::Identity::from_seed(&seed);
+    let wall = 1_764_806_400 + (sim.now_ns - 1_000_000_000) / 1_000_000_000;
+    let hello = peer.hello_datagram(Some(&node_pub), wall);
+    let out = sim.inject(node, from, &hello);
+    if finish {
+        assert!(peer.accept_ack(&out[0].1), "cid {cid}");
+        let done = peer.protected(PacketType::HelloFinish, 0, 0, &[]);
+        sim.inject(node, from, &done);
+    }
+}
+
+fn key(group: u8, i: u32) -> [u8; 32] {
+    let mut seed = [group; 32];
+    seed[..4].copy_from_slice(&i.to_be_bytes());
+    seed
+}
+
+/// Keys that already have a session may pass the session cap by 32 and no more, a new key not at
+/// all, and a known peer that restarted still gets in although strangers replayed its HELLOs.
+#[test]
+fn test_replacements_pass_a_full_table_by_at_most_32_sessions() {
+    let mut sim = Sim::new(93);
+    let n = sim.add(
+        1,
+        Config {
+            max_sessions: 40,
+            ..easy()
+        },
+    );
+    let from =
+        |i: u32, port: u16| std::net::SocketAddr::from(([10, (i >> 8) as u8, i as u8, 1], port));
+    for i in 0..40 {
+        sim.run_for(50);
+        hello_from(
+            &mut sim,
+            n,
+            key(1, i),
+            from(i, 7000),
+            100 + u64::from(i),
+            true,
+        );
+    }
+    assert_eq!(sim.machines[n].node.session_count(), 40);
+    for i in 0..40 {
+        for port in [7001, 7002] {
+            sim.run_for(50);
+            let cid = u64::from(port) * 100 + u64::from(i);
+            hello_from(&mut sim, n, key(1, i), from(i, port), cid, false);
+            assert!(sim.machines[n].node.session_count() <= 72);
+        }
+    }
+    hello_from(&mut sim, n, key(2, 0), from(900, 7000), 1, false);
+    assert_eq!(sim.machines[n].node.session_count(), 72);
+    // Key 0 restarts while every overflow place is taken by those replays.
+    hello_from(&mut sim, n, key(1, 0), from(901, 7000), 2, true);
+    let restarted = icebridge::identity::Identity::from_seed(&key(1, 0));
+    assert!(sim.machines[n].node.is_established(restarted.public()));
+    assert!(sim.machines[n].node.session_count() <= 72);
+}
+
+/// The same for one subnet: 256 sessions, 288 while keys replace theirs from inside it.
+#[test]
+fn test_replacements_pass_a_full_subnet_by_at_most_32_sessions() {
+    let mut sim = Sim::new(94);
+    let n = sim.add(1, easy());
+    let other = |i: u32| std::net::SocketAddr::from(([10, 2, 0, i as u8 + 1], 6889));
+    let inside = |i: u32| {
+        std::net::SocketAddr::from(([10, 1, 0, (i % 250) as u8 + 1], 7000 + (i / 250) as u16))
+    };
+    for i in 0..40 {
+        sim.run_for(25);
+        hello_from(&mut sim, n, key(2, i), other(i), 2_000 + u64::from(i), true);
+    }
+    for i in 0..256 {
+        sim.run_for(25);
+        hello_from(
+            &mut sim,
+            n,
+            key(1, i),
+            inside(i),
+            1_000 + u64::from(i),
+            false,
+        );
+    }
+    assert_eq!(sim.machines[n].node.session_count(), 296);
+    for i in 0..40 {
+        sim.run_for(25);
+        hello_from(
+            &mut sim,
+            n,
+            key(2, i),
+            inside(300 + i),
+            3_000 + u64::from(i),
+            false,
+        );
+    }
+    // 288 from the full subnet and the 40 live ones outside it.
+    assert_eq!(sim.machines[n].node.session_count(), 328);
 }

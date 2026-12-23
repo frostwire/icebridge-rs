@@ -58,6 +58,24 @@ impl Pending {
     }
 }
 
+/// Group id and index of a queued fragment.
+fn fragment_header(p: &Pending) -> Option<([u8; 4], u32)> {
+    if !matches!(p.ty, PacketType::DataFrag | PacketType::DataEnd) {
+        return None;
+    }
+    let group = p.payload.get(0..4)?.try_into().ok()?;
+    let index = p.payload.get(4..8)?.try_into().ok()?;
+    Some((group, u32::from_be_bytes(index)))
+}
+
+/// Whether `p` is a later fragment of the message that `first` starts.
+fn continues(first: &Pending, p: &Pending) -> bool {
+    matches!(
+        (fragment_header(first), fragment_header(p)),
+        (Some((a, _)), Some((b, index))) if a == b && index > 0
+    )
+}
+
 /// Running totals across all sessions, so admission control is O(1).
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct Totals {
@@ -117,6 +135,14 @@ pub(crate) struct Session {
     buffered: BTreeMap<u32, Buffered>,
     /// Last time this session did something, milliseconds.
     last_activity_ms: u64,
+    /// When the session was created, milliseconds.
+    pub(crate) created_ms: u64,
+    /// When it was created, in the node's order of handshake events (milliseconds can tie).
+    pub(crate) created_order: u64,
+    /// When it authenticated, in the same order; 0 before that.
+    pub(crate) authenticated_order: u64,
+    /// HELLO_ACKs heard for this dial, so one dialled endpoint cannot use up their budget.
+    pub(crate) acks_heard: u8,
     /// Last time the registry was refreshed from this session (wall-clock ms).
     pub(crate) last_registry_touch_ms: u64,
     /// The deadline this session is scheduled under, milliseconds.
@@ -158,6 +184,10 @@ impl Session {
             ack_unsent: 0,
             buffered: BTreeMap::new(),
             last_activity_ms: now_ms,
+            created_ms: now_ms,
+            created_order: 0,
+            authenticated_order: 0,
+            acks_heard: 0,
             last_registry_touch_ms: 0,
             deadline_ms: None,
         };
@@ -332,6 +362,34 @@ impl Session {
             self.pending.push_back(p);
         }
         true
+    }
+
+    /// Empty the data queue of an association that is being replaced, as whole messages (a
+    /// fragmented one with all its pending fragments), oldest first. Handshake packets stay.
+    ///
+    /// The unacknowledged tail of a fragmented message whose head the peer already acknowledged
+    /// is discarded: a new association expects fragment 0 first, so the tail could never be
+    /// delivered and would block everything queued behind it.
+    pub(crate) fn take_data(&mut self, totals: &mut Totals) -> Vec<Vec<Pending>> {
+        let (data, control): (Vec<Pending>, Vec<Pending>) =
+            self.pending.drain(..).partition(|p| p.sequence != 0);
+        self.pending.extend(control);
+        for p in &data {
+            self.release(p, totals);
+        }
+        let mut messages: Vec<Vec<Pending>> = Vec::new();
+        for p in data {
+            match messages.last_mut() {
+                Some(m) if continues(&m[0], &p) => m.push(p),
+                _ => messages.push(vec![p]),
+            }
+        }
+        // Acknowledgements are cumulative, so only the message at the head can be half sent.
+        let half_sent = |m: &Vec<Pending>| fragment_header(&m[0]).is_some_and(|(_, i)| i > 0);
+        if messages.first().is_some_and(half_sent) {
+            messages.remove(0);
+        }
+        messages
     }
 
     /// Drop the pending packet with this sequence, if any.

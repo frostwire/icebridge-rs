@@ -144,6 +144,28 @@ impl<K: Hash + Eq> RateLimiter<K> {
         ok
     }
 
+    /// Whether `key` could take one token at `now_ms`, without taking it or creating a bucket. A
+    /// key without a bucket counts as having one, even when the table is full. Use it to refuse a
+    /// source that is over its own quota before charging a budget shared with other sources.
+    ///
+    /// ```
+    /// use icebridge::limiter::RateLimiter;
+    /// let mut l = RateLimiter::new(1.0, 1.0, 8, 60_000);
+    /// assert!(l.has_token(&"a", 0));
+    /// assert!(l.try_acquire("a", 0));
+    /// assert!(!l.has_token(&"a", 0));
+    /// assert!(l.has_token(&"a", 1_000));
+    /// assert_eq!(l.bucket_count(), 1);
+    /// ```
+    #[must_use]
+    pub fn has_token(&self, key: &K, now_ms: u64) -> bool {
+        self.buckets.get(key).is_none_or(|b| {
+            #[allow(clippy::cast_precision_loss)]
+            let elapsed_sec = now_ms.saturating_sub(b.last_seen_ms) as f64 / 1000.0;
+            (b.tokens + elapsed_sec * self.refill_per_sec).min(self.capacity) >= 1.0
+        })
+    }
+
     /// Drop buckets untouched for more than `idle_ms`; returns how many.
     ///
     /// ```

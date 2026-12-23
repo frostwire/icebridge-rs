@@ -181,8 +181,8 @@ fn test_new_hello_from_a_known_peer_replaces_the_old_association_and_keeps_its_q
     assert!(second.accept_ack(&out[0].1));
     assert_eq!(
         sim.machines[n].node.session_count(),
-        1,
-        "old association replaced"
+        2,
+        "the old association stays until the new one authenticates"
     );
     // Finish the handshake: the carried-over data is sent on the new association.
     let finish = second.protected(PacketType::HelloFinish, 0, 0, &[]);
@@ -191,6 +191,11 @@ fn test_new_hello_from_a_known_peer_replaces_the_old_association_and_keeps_its_q
         .iter()
         .filter_map(|(_, d)| second.open(d).map(|o| o.0))
         .collect();
+    assert_eq!(
+        sim.machines[n].node.session_count(),
+        1,
+        "old association replaced"
+    );
     assert!(kinds.contains(&PacketType::HelloReady));
     assert!(
         kinds.contains(&PacketType::Data),
