@@ -1,3 +1,9 @@
+UNRELEASED
+
+  - security(json): a document holds at most json::MAX_ITEMS (16384) values and
+    duplicate keys are found in O(n log n); a 256 KiB message with many keys
+    blocked the node for half a second.
+
 0.0.4 (2026-12-16)
 
   - Upgrade the optional rendezvous driver to frostwire-dht 0.2.0.

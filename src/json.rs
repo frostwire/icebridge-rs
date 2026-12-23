@@ -1,8 +1,9 @@
 //! A small JSON reader and writer for the application payloads that FrostWire serializes with
 //! Gson (`SearchPayloadCodec`).
 //!
-//! Only what those payloads need: values are parsed into a [`Value`] tree with a depth limit,
-//! duplicate object keys are refused (Gson refuses them too), every number is read as an `f64`
+//! Only what those payloads need: values are parsed into a [`Value`] tree with depth and item
+//! limits ([`MAX_DEPTH`], [`MAX_ITEMS`]), duplicate object keys are refused (Gson refuses them
+//! too), every number is read as an `f64`
 //! (what Gson does for untyped maps, so an integer above 2^53 loses precision exactly as it does in
 //! Java), and strings must be valid Unicode (a lone `\ud800` escape is refused, where
 //! Java would keep it). The writer escapes the way Gson does by default (`<`, `>`, `&`, `=` and `'`
@@ -17,8 +18,18 @@
 //! assert_eq!(v.to_json(), r#"{"k":"a b","lim":25}"#);
 //! ```
 
+use std::collections::BTreeSet;
+
 /// Deepest nesting of arrays and objects the reader accepts.
 pub const MAX_DEPTH: usize = 16;
+/// Most JSON values (root, array elements and object member values) accepted in one document.
+///
+/// The largest legal IceBridge JSON message is a 100-row search answer with 8 seeder endpoints per
+/// row (1,808 values); 16,384 leaves roughly 9x headroom while bounding memory on hostile 256 KiB
+/// payloads.
+pub const MAX_ITEMS: usize = 16_384;
+/// Object member count at which duplicate-key checks switch from linear scan to a `BTreeSet`.
+const LINEAR_KEY_LIMIT: usize = 16;
 
 /// A parsed JSON value.
 ///
@@ -259,7 +270,8 @@ fn write_string(out: &mut String, s: &str, html: bool) {
 }
 
 /// Parse a complete JSON document. `None` for anything malformed, nested deeper than
-/// [`MAX_DEPTH`], with a duplicate key, or followed by anything but whitespace.
+/// [`MAX_DEPTH`], containing more than [`MAX_ITEMS`] values, with a duplicate key, or followed by
+/// anything but whitespace.
 ///
 /// ```
 /// use icebridge::json::parse;
@@ -273,6 +285,7 @@ pub fn parse(bytes: &[u8]) -> Option<Value> {
     let mut p = Parser {
         s: text.as_bytes(),
         i: 0,
+        items: 0,
     };
     let v = p.value(0)?;
     p.skip_ws();
@@ -285,6 +298,8 @@ struct Parser<'a> {
     s: &'a [u8],
     /// Next byte.
     i: usize,
+    /// Values parsed so far.
+    items: usize,
 }
 
 impl Parser<'_> {
@@ -321,18 +336,37 @@ impl Parser<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
+        self.items += 1;
+        if self.items > MAX_ITEMS {
+            return None;
+        }
         self.skip_ws();
         match *self.s.get(self.i)? {
             b'{' => {
                 self.i += 1;
                 let mut members: Vec<(String, Value)> = Vec::new();
+                let mut seen: Option<BTreeSet<String>> = None;
                 if self.eat(b'}') {
                     return Some(Value::Obj(members));
                 }
                 loop {
                     self.skip_ws();
                     let key = self.string()?;
-                    if !self.eat(b':') || members.iter().any(|(k, _)| *k == key) {
+                    if !self.eat(b':') {
+                        return None;
+                    }
+                    let duplicate = match &mut seen {
+                        Some(set) => !set.insert(key.clone()),
+                        None if members.len() >= LINEAR_KEY_LIMIT => {
+                            let mut set: BTreeSet<String> =
+                                members.iter().map(|(k, _)| k.clone()).collect();
+                            let dup = !set.insert(key.clone());
+                            seen = Some(set);
+                            dup
+                        }
+                        None => members.iter().any(|(k, _)| *k == key),
+                    };
+                    if duplicate {
                         return None;
                     }
                     members.push((key, self.value(depth + 1)?));

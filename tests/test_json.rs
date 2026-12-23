@@ -1,7 +1,9 @@
 //! The JSON reader and writer, and the base64 codec, on well-formed and hostile input.
 
 use icebridge::b64;
-use icebridge::json::{parse, Value, MAX_DEPTH};
+use icebridge::json::{parse, Value, MAX_DEPTH, MAX_ITEMS};
+use std::fmt::Write as _;
+use std::time::Instant;
 
 #[test]
 fn test_values_parse_and_serialize_round_trip() {
@@ -115,6 +117,129 @@ fn test_nesting_is_bounded() {
     assert!(parse(deep.as_bytes()).is_none());
     let bomb = "[".repeat(100_000);
     assert!(parse(bomb.as_bytes()).is_none());
+}
+
+fn json_object_with_keys(count: usize) -> String {
+    let mut s = String::with_capacity(count * 11 + 2);
+    s.push('{');
+    for k in 0..count {
+        if k > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "\"k{k:05}\":0");
+    }
+    s.push('}');
+    s
+}
+
+/// Documents exceeding `MAX_ITEMS` (flat arrays, flat objects, or nested combinations) are refused
+/// while exact-boundary documents and the largest legal IceBridge payloads still parse.
+#[test]
+fn test_item_count_is_bounded() {
+    // Array: root (1) + (MAX_ITEMS - 1) elements = MAX_ITEMS (accepted); one more is refused.
+    let mut ok_arr = String::with_capacity(MAX_ITEMS * 2 + 2);
+    ok_arr.push('[');
+    for i in 0..(MAX_ITEMS - 1) {
+        if i > 0 {
+            ok_arr.push(',');
+        }
+        ok_arr.push('0');
+    }
+    ok_arr.push(']');
+    assert_eq!(
+        parse(ok_arr.as_bytes()).and_then(|v| v.as_arr().map(<[_]>::len)),
+        Some(MAX_ITEMS - 1)
+    );
+    let mut over_arr = ok_arr;
+    over_arr.pop();
+    over_arr.push_str(",0]");
+    assert!(parse(over_arr.as_bytes()).is_none());
+
+    // Object: root (1) + (MAX_ITEMS - 1) members = MAX_ITEMS (accepted); one more is refused.
+    let ok_obj = json_object_with_keys(MAX_ITEMS - 1);
+    assert!(parse(ok_obj.as_bytes()).is_some());
+    let over_obj = json_object_with_keys(MAX_ITEMS);
+    assert!(parse(over_obj.as_bytes()).is_none());
+
+    // Nested structures share the total MAX_ITEMS budget: 1 root + 64 sub-arrays * (1 + 256) = 16,449.
+    let mut nested = String::from("[");
+    for g in 0..64 {
+        if g > 0 {
+            nested.push(',');
+        }
+        nested.push('[');
+        for i in 0..256 {
+            if i > 0 {
+                nested.push(',');
+            }
+            nested.push('0');
+        }
+        nested.push(']');
+    }
+    nested.push(']');
+    assert!(parse(nested.as_bytes()).is_none());
+}
+
+/// Duplicate keys are rejected below, at, and above the linear-to-BTreeSet promotion boundary (16).
+#[test]
+fn test_duplicate_keys_rejected_across_set_promotion_threshold() {
+    for (unique_before_dup, dup_target) in [
+        (1, 0),   // tiny object (linear)
+        (15, 0),  // last linear slot
+        (16, 0),  // exact promotion boundary duplicating first key
+        (16, 15), // exact promotion boundary duplicating last linear key
+        (24, 0),  // inside BTreeSet duplicating a pre-promotion key
+        (24, 16), // inside BTreeSet duplicating the promotion-boundary key
+        (24, 23), // inside BTreeSet duplicating a post-promotion key
+    ] {
+        let mut s = json_object_with_keys(unique_before_dup);
+        s.pop(); // remove '}'
+        let _ = write!(s, ",\"k{dup_target:05}\":1}}");
+        assert!(
+            parse(s.as_bytes()).is_none(),
+            "accepted duplicate key k{dup_target:05} after {unique_before_dup} unique keys"
+        );
+    }
+    // Same sizes without a duplicate key must succeed and preserve member order.
+    for count in [16usize, 17, 32] {
+        let s = json_object_with_keys(count);
+        let parsed = parse(s.as_bytes()).expect("valid object");
+        let Value::Obj(members) = parsed else {
+            panic!("expected object");
+        };
+        assert_eq!(members.len(), count);
+        assert_eq!(members[0].0, "k00000");
+        assert_eq!(members[count - 1].0, format!("k{:05}", count - 1));
+    }
+}
+
+/// Duplicate-key checking scales sub-quadratically: parsing one 8,000-key object takes far less
+/// than 16x the time of parsing sixteen 500-key objects (same total keys; O(N^2) would be ~16x,
+/// O(N log N) is ~1.4x).
+#[test]
+fn test_large_object_parsing_is_not_quadratic() {
+    let small = json_object_with_keys(500);
+    let large = json_object_with_keys(8_000);
+    // Warm up allocator / caches.
+    assert!(parse(small.as_bytes()).is_some());
+    assert!(parse(large.as_bytes()).is_some());
+
+    let t_small_start = Instant::now();
+    for _ in 0..16 {
+        assert!(parse(small.as_bytes()).is_some());
+    }
+    let dt_small = t_small_start.elapsed();
+
+    let t_large_start = Instant::now();
+    assert!(parse(large.as_bytes()).is_some());
+    let dt_large = t_large_start.elapsed();
+
+    let ratio = dt_large.as_secs_f64() / dt_small.as_secs_f64().max(1e-9);
+    assert!(
+        ratio < 6.0,
+        "large object parsing scaled super-linearly: 16x500 keys took {dt_small:?}, \
+         1x8000 keys took {dt_large:?} ({ratio:.2}x)"
+    );
 }
 
 #[test]
