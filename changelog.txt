@@ -38,6 +38,10 @@ UNRELEASED
   - change(node): a peer replacing its session may exceed the session and
     subnet caps, by at most 32 sessions in total.
 
+  - change(relay): icebridge-relay's usage text and a starting node say on
+    stderr how to support development: https://www.frostwire.com/give. stdout
+    is unchanged.
+
 0.0.4 (2026-12-16)
 
   - Upgrade the optional rendezvous driver to frostwire-dht 0.2.0.

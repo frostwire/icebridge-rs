@@ -31,6 +31,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+/// How to support development. On stderr only, since programs read stdout.
+const SUPPORT: &str = "Support development: https://www.frostwire.com/give";
+
 /// Hex-encode bytes.
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -300,6 +303,7 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
         .map_err(|e| Failure::Runtime(format!("cannot start: {e}")))?,
     );
     println!("READY {} {}", hex(h.public()), h.local_addr().port());
+    eprintln!("icebridge-relay {}. {SUPPORT}", env!("CARGO_PKG_VERSION"));
     // The control API lives as long as this guard.
     let _control = match control_addr {
         None => None,
@@ -353,7 +357,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Usage(text)) => {
-            eprintln!("{text}");
+            eprintln!("{text}\n\n{SUPPORT}");
             ExitCode::from(2)
         }
         Err(Failure::Runtime(why)) => {

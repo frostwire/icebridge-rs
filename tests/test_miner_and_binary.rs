@@ -113,6 +113,45 @@ fn test_binary_mines_an_identity_and_runs_a_node_until_stdin_closes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The reminder goes to stderr, with the usage and when a node starts: programs read stdout.
+#[test]
+fn test_binary_asks_for_support_on_stderr_only() {
+    const SUPPORT: &str = "Support development: https://www.frostwire.com/give\n";
+    let usage = Command::new(BIN).output().expect("no arguments");
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(usage.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&usage.stderr).ends_with(SUPPORT));
+
+    let dir = std::env::temp_dir().join(format!("icebridge-give-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let seed = dir.join("id.seed");
+    let mined = Command::new(BIN)
+        .args(["mine", "--bits", "4", "--out"])
+        .arg(&seed)
+        .output()
+        .expect("mine");
+    assert!(mined.status.success() && mined.stderr.is_empty());
+    let run = Command::new(BIN)
+        .args([
+            "run",
+            "--difficulty",
+            "4",
+            "--bind",
+            "127.0.0.1:0",
+            "--seed",
+        ])
+        .arg(&seed)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    assert!(run.status.success());
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(out.starts_with("READY ") && !out.contains("frostwire.com"));
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(err.matches(SUPPORT).count(), 1, "{err}");
+}
+
 #[test]
 fn test_binary_rejects_bad_usage_with_status_two() {
     for args in [
