@@ -11,7 +11,7 @@ Each entry says why it earns its place and what it costs.
 | `getrandom` 0.4 | OS randomness for nonces, connection ids and mining seeds, in the runtime driver and the binary only (the core never reads randomness) | Portable over Linux, macOS, Windows and Android (`getrandom(2)`, `arc4random`, `BCryptGenRandom`); not worth reimplementing | tiny; `libc` on Unix |
 | `sha1` 0.11 | DHT node id, `SHA-1(pub)`, and identity proof of work | Same | tiny |
 | `curve25519-dalek` 5 (no default features) | X25519 public key of an identity from its stored scalar (`identity_file`), the base point times the clamped scalar | Already in the tree through `ed25519-dalek`; naming it makes the dependency explicit instead of reimplementing field arithmetic | none (same crate) |
-| `socket2` 0.5 | The LAN beacon needs `SO_REUSEADDR`/`SO_REUSEPORT` before bind so several nodes (FrostWire, this node) share UDP port 6890; `std::net::UdpSocket` cannot set them | A few `setsockopt` calls through `libc`, which is what `socket2` is; not worth unsafe code in a crate that forbids it | tiny; `libc` on Unix |
+| `socket2` 0.6 | The LAN beacon needs `SO_REUSEADDR`/`SO_REUSEPORT` before bind so several nodes (FrostWire, this node) share UDP port 6890; `std::net::UdpSocket` cannot set them | A few `setsockopt` calls through `libc`, which is what `socket2` is; not worth unsafe code in a crate that forbids it | tiny; `libc` on Unix |
 
 Expected first additions: an RFC 8032 Ed25519 implementation (`ed25519-dalek`), SHA-1 and SHA-2
 (`sha1`, `sha2`), and `getrandom`. Record the `cargo bloat --release --crates` delta here when each

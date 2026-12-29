@@ -80,6 +80,15 @@ jobs:
             lcov.info
             coverage.json
 
+  msrv:
+    name: oldest supported Rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: make msrv
+
   portable:
     name: tests on ${{ matrix.os }}
     strategy:

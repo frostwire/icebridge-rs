@@ -1,5 +1,5 @@
 # Makefile for icebridge-rs. The commit gates live in tools/gates.sh; this adds formal verification.
-.PHONY: help gates verify
+.PHONY: help gates msrv verify
 
 default: help
 CARGO_CMD=/usr/bin/env cargo
@@ -7,12 +7,17 @@ CARGO_CMD=/usr/bin/env cargo
 # the receipt and the captured MIR/Lean artifacts go.
 ANNEAL_VERSION?=0.2.0-alpha.17
 ANNEAL_OUT=target/anneal
+# The oldest Rust that Cargo.toml promises to build with.
+MSRV=$(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
 
 help: ## List the targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-8s %s\n", $$1, $$2}'
 
 gates: ## The commit gates (tools/gates.sh: fmt, clippy, tests, deny, docs, coverage)
 	./tools/gates.sh
+
+msrv: ## Type-check with the oldest Rust that Cargo.toml promises (needs that toolchain)
+	${CARGO_CMD} +$(MSRV) check --all-targets --all-features --locked
 
 # Anneal checks the Lean proofs in verify/ against the MIR of src/kernels.rs. It runs on x86-64 Linux
 # only; cargo-anneal and its pinned toolchain (rustc capture, Lean 4) install on first use.
