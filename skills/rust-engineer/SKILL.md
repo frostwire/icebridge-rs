@@ -37,7 +37,8 @@ Standards for writing and reviewing production Rust in any repository; the repo'
 | `rust-performance-reviewer` | Hot-path audits, allocation and cache footprint, flat profiles, API design for speed |
 
 Do not re-derive concurrency, benchmarking, fuzzing or performance
-conventions from memory. Open the companion skill and follow it.
+conventions from memory. Open the companion skill and follow it. If a
+repository does not carry one, the quick rules below are the minimum.
 
 ## Non-negotiables
 
@@ -88,6 +89,53 @@ conventions from memory. Open the companion skill and follow it.
    changed and how compatibility was checked. Every other dependency must
    earn its compile time; do not add one casually.
 
+<!-- shared: how-we-write-rust -->
+## How we write Rust
+
+> Beautiful code can be seen to be right. It says each thing once, where a reader looks for it first, and nothing in it can be taken away.
+
+Correct comes first, then clear, then said once, then short. Fast matters where a measurement says so.
+
+**Say it once.** Repetition is the mistake that most others grow from.
+
+- Search the crate, the workspace and `std` before writing a helper.
+- Two short copies are tolerable. At the third, extract, unless they only look alike. Reach for a function first, then a generic, and a macro last.
+- What must agree has one source from the start: a `const`, a type, a table, one serde struct for a wire format. Where that is impossible (docs, another language, a script), a test compares the copies.
+- Code that looks alike but changes for different reasons stays apart.
+- Fix the shape, not the site: look for the same mistake in the siblings, and fix them together.
+
+**Keep it simple.** If one sentence cannot explain it, it is over-engineered.
+
+- No trait, generic, option, feature flag or builder for a need that nobody has today.
+- Delete what a change makes unused. A refactor that removes lines is the good kind.
+
+**Compose. Never imitate inheritance.**
+
+- A struct holds the parts it needs and calls them. Behavior that varies is passed in: a closure, an `impl Trait` argument, a field.
+- A closed set of kinds is an `enum` with a `match`, not a trait with one type per kind.
+- A trait earns its place with two real implementations, or with a boundary that a test has to replace. Keep it small.
+- No `Deref` on a type that is not a pointer, no "base" struct embedded to share methods, no trait whose default methods act as a base class, no ladders of supertraits.
+
+**Smallest scope.** Prefer a local, then private, then `pub(crate)`, then `pub`.
+
+- Ask for the least that works: `&str`, `&[T]`, `impl Iterator`, or the one field instead of the whole struct.
+- Test through the public behavior first. Only where the repo keeps every test outside `src/` may a helper become `pub`, and documented, for its test.
+- Keep borrows, guards and handles short-lived. State has one owner. A `static` or a global `OnceLock` needs a reason that an argument cannot meet.
+
+**Inputs in, result out.** Decisions are functions of their arguments. The clock, randomness, files, network and environment stay at the edge and are passed in.
+
+**Easy to test is the design check.** The best test is an input and an expected output. When a test needs a sleep, a long setup or a look inside, split the code instead of working around it in the test.
+
+**Let it be discovered.** Someone who knows the problem finds the way without a guide.
+
+- Modules and types carry the words of the problem. Conversions are `From`, `TryFrom` and `FromStr`, and defaults are `Default`, where a Rust reader expects them.
+- Types and signatures show the right use and refuse the wrong one. If calls have an order that matters, let the types enforce it where that stays simple.
+- No magic strings, no registration that a reader cannot find. A generated list is fine when the docs say where it comes from.
+- A name tells the whole effect: that it blocks, writes, or can fail.
+
+**Leave good code alone.** Write in the style of the code around you. Reshape only what the change needs, in its own commit, with tests that hold the behavior still. In a review, name the cost (a second place to edit, a state that can be wrong, a test that cannot be written) and not the taste.
+<!-- /shared: how-we-write-rust -->
+
 ## Core philosophy
 
 **Immutability is the default. Mutability is the last resort.**
@@ -107,13 +155,10 @@ conventions from memory. Open the companion skill and follow it.
 - Make those types easy to use at the boundary with `FromStr`, `Display` and
   serde.
 
-**Simplicity and composability over cleverness.**
+**Types, then logic, then tests.**
 
-- Design types first (structs, enums, errors), then logic, then tests.
-- Short functions that do one thing (typically under 30 lines), composed
-  rather than written as monoliths.
-- Explicit over implicit: no trait magic or macros unless they genuinely
-  remove code.
+- Design structs, enums and errors first.
+- Short functions that do one thing (typically under 30 lines).
 - If a function needs a comment to explain *what* it does, split it into
   well-named parts.
 
@@ -169,8 +214,6 @@ impl std::str::FromStr for Mode {
 
 - **One mechanism, no speculative fallbacks.** Ship exactly one way to do
   something; a fallback is a second mechanism to test, document and debug.
-- **Keep it simple.** Small functions, obvious control flow, no clever
-  macros unless they remove real duplication.
 - **Co-locate what is used together.** Related types, validation and
   persistence live in one coherent module, not scattered helpers.
 - **Be intentional with memory.** Avoid needless clones and large temporary
@@ -288,7 +331,7 @@ pub struct Example {
 | Step | Action |
 |------|--------|
 | 1 | Read the repo's AGENTS.md, Makefile and neighbouring modules for naming, error and layout patterns |
-| 2 | Extend an existing type before adding a parallel abstraction |
+| 2 | Search for an existing helper, type or rule, and extend it before adding a parallel one |
 | 3 | Design types and error enums first; implement `Display` and `Error` |
 | 4 | Never log secrets, tokens or message bodies; log ids, names and byte lengths. Compare secrets in constant time |
 | 5 | Shared state: check lock scope and order (`rust-concurrency-patterns`) |
@@ -305,9 +348,9 @@ pub struct Example {
 - Behavioural test names: `a_read_message_is_pulled_once`, not `test_3`.
   A `///` line on each test says which behaviour it pins.
 - Shared helpers live in `tests/common/mod.rs`.
-- If a private helper needs a direct test and the repo keeps tests in
-  `tests/`, make it `pub` and document it rather than adding a
-  `#[cfg(test)]` escape hatch.
+- Test through the public behavior first. If a private helper still needs a
+  direct test and the repo keeps tests in `tests/`, make it `pub` and
+  document it rather than adding a `#[cfg(test)]` escape hatch.
 - Temp directories and unique paths; never touch the user's real data or
   config directories; always clean up.
 - Cover the success path, the denial path, and restart or reopen cases for
@@ -346,7 +389,9 @@ Use when auditing a bug or a change.
 6. **Regression surface:** is there a test that would have caught this?
 7. **Concurrency:** a lock across `.await`, locks out of order, a lost
    wakeup, a global lock on the hot path?
-8. **Simplicity:** is there a smaller fix that keeps the contract?
+8. **Shape:** is there a smaller fix that keeps the contract? Does a rule now
+   live in two places, a trait imitate a base class, or a function reach for
+   hidden state?
 9. **Release notes:** if the repo keeps a changelog, does it describe this?
 
 Review type design before line-by-line logic, and failure modes and tests
@@ -437,6 +482,9 @@ practice when they conflict.
   subject
 - Timing-based ordering assertions in async tests
 - Speculative fallbacks: a second mechanism nobody asked for
+- The same rule or constant written in two places with nothing that compares them
+- `Deref`, embedded "base" structs or default trait methods used as inheritance
+- A trait with one implementation and no test that replaces it
 
 ## Project notes
 
@@ -450,6 +498,9 @@ ports and data paths.
 
 ## Version history
 
+- **2026-12-29**: New section *How we write Rust* (say it once, compose,
+  smallest scope, testable, easy to discover), shared by all our Rust
+  projects.
 - **2026-11-07**: Shared general skill. Merged from the MentisChat
   `rust-engineer` (2026-10-30, itself a merge of the MentisDB and
   DiarioBitcoin skills) and the MentisDB `rust-engineer` (2026-10-30).
