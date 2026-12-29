@@ -598,8 +598,7 @@ impl Node {
         if let Some(addr) = record {
             if let Some(a) = addr {
                 if self.is_local_endpoint(&a) {
-                    let me = [0u8; 32];
-                    return host.deliver_local(target, &me, payload);
+                    return self.deliver_local(host, target, &[0u8; 32], payload);
                 }
             }
             if let Some(live) = self.find_session_by_pub(target) {
@@ -954,6 +953,38 @@ impl Node {
         }
         self.totals.bytes <= MAX_PENDING_BYTES.saturating_sub(bytes)
             && self.totals.packets <= MAX_PENDING_PACKETS_GLOBAL.saturating_sub(count)
+    }
+
+    /// Hand a payload to a client at this node's own endpoint. Accepting it shows it is there.
+    fn deliver_local<H: Host>(
+        &mut self,
+        host: &mut H,
+        target: &[u8; 32],
+        source: &[u8; 32],
+        payload: &[u8],
+    ) -> bool {
+        let accepted = host.deliver_local(target, source, payload);
+        if accepted {
+            self.registry.keep(target, host.wall_ms());
+        }
+        accepted
+    }
+
+    /// Forget silent peers, at most every 30 s. A peer with a session stays, also when the wall
+    /// clock jumps.
+    fn sweep_registry<H: Host>(&mut self, host: &H) {
+        let now_ms = host.now_ns() / 1_000_000;
+        if now_ms.saturating_sub(self.last_registry_sweep_ms) < REGISTRY_SWEEP_INTERVAL_MS {
+            return;
+        }
+        self.last_registry_sweep_ms = now_ms;
+        let wall_ms = host.wall_ms();
+        for s in self.sessions.values().filter(|s| s.authenticated) {
+            if let Some(peer) = s.remote_pub() {
+                self.registry.keep(peer, wall_ms);
+            }
+        }
+        self.registry.evict_stale(wall_ms, PEER_TTL_MS);
     }
 
     /// Whether `address` is this node's own endpoint.
@@ -1933,7 +1964,7 @@ impl Node {
         if let Some(rec) = self.registry.lookup(&target) {
             let addr = rec.socket_addr();
             if addr.is_some_and(|a| self.is_local_endpoint(&a)) {
-                return host.deliver_local(&target, &sender, app);
+                return self.deliver_local(host, &target, &sender, app);
             }
             let next = match self.find_session_by_pub(&target) {
                 Some(n) => Some(n),
@@ -2281,8 +2312,8 @@ impl Node {
     }
 
     /// Run everything due at `host.now_ns()`: retransmit, expire, flush.
-    /// Check for peers silent for five minutes at most once every 30 seconds.
-    /// This check never schedules a wake-up.
+    /// Also forgets peers silent for five minutes. That never schedules a wake-up, so an idle
+    /// node keeps them until it next runs.
     ///
     /// ```
     /// use icebridge::identity::Identity;
@@ -2301,10 +2332,7 @@ impl Node {
             return;
         }
         let now_ms = host.now_ns() / 1_000_000;
-        if now_ms.saturating_sub(self.last_registry_sweep_ms) >= REGISTRY_SWEEP_INTERVAL_MS {
-            self.last_registry_sweep_ms = now_ms;
-            self.registry.evict_stale(host.wall_ms(), PEER_TTL_MS);
-        }
+        self.sweep_registry(host);
         if self.ack_due_ms.is_some_and(|d| d <= now_ms) {
             self.flush_acks(host);
         }

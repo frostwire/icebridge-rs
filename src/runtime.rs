@@ -236,7 +236,8 @@ impl Handle {
             .unwrap_or(ProbeState::None)
     }
 
-    /// Add a peer to the registry.
+    /// Add a peer to the registry. The node forgets it after about five minutes without a session,
+    /// a local delivery or another registration, so register a peer you need for longer again.
     ///
     /// ```
     /// # use icebridge::{identity::Identity, node::Config, runtime::{spawn, App}, registry::{PeerRecord, Role}};

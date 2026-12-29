@@ -930,3 +930,52 @@ fn zero_timestamp_peer_expires_on_a_later_timeout_pass() {
         assert!(n.registry().is_empty());
     });
 }
+
+/// A wall clock that jumps ahead, as after a time sync, does not remove a connected peer.
+#[test]
+fn a_clock_jump_keeps_a_connected_peer() {
+    let mut sim = Sim::new(1);
+    let a = sim.add(1, easy());
+    let b = sim.add(2, easy());
+    introduce(&mut sim, a, b);
+    let pb = sim.public(b);
+    assert!(sim.with(a, |n, h| n.deliver(h, &pb, b"hi")));
+    sim.run_for(31_000);
+    sim.with(a, |n, h| {
+        assert!(n.is_established(&pb));
+        h.wall_ms += 3_600_000;
+        n.on_timeout(h);
+        assert!(n.registry().lookup(&pb).is_some());
+    });
+}
+
+/// A client at the node's own address stays registered while it takes messages.
+#[test]
+fn local_deliveries_keep_a_client_registered() {
+    let mut sim = Sim::new(1);
+    let local: std::net::SocketAddr = "127.0.0.1:6889".parse().expect("addr");
+    let a = sim.add(
+        1,
+        Config {
+            local_addr: Some(local),
+            ..easy()
+        },
+    );
+    let client = [2; 32];
+    sim.with(a, |n, h| {
+        h.accept_local = true;
+        let rec = PeerRecord::new(client, "127.0.0.1".into(), 6889, Role::Client, 0, None);
+        assert!(n.registry_mut().register(rec, h.wall_ms));
+        for _ in 0..4 {
+            h.wall_ms += 200_000;
+            h.now_ns += 200_000_000_000;
+            assert!(n.deliver(h, &client, b"mail"));
+            n.on_timeout(h);
+        }
+        assert_eq!(h.local.len(), 4);
+        h.wall_ms += 300_000;
+        h.now_ns += 300_000_000_000;
+        n.on_timeout(h);
+        assert!(n.registry().lookup(&client).is_none());
+    });
+}

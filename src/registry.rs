@@ -302,6 +302,13 @@ impl PeerRegistry {
         self.by_pub.get(public).map(|e| &e.record)
     }
 
+    /// Restart the lifetime of a known peer, leaving the last-seen time it reports.
+    pub(crate) fn keep(&mut self, public: &[u8; 32], now_ms: u64) {
+        if let Some(r) = self.by_pub.get_mut(public) {
+            r.active_ms = now_ms;
+        }
+    }
+
     /// The key of the peer known to listen at `addr`.
     ///
     /// ```

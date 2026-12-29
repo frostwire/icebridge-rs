@@ -15,8 +15,9 @@ UNRELEASED
     cost one per row and target). Each searched peer now gets its own request
     nonce, as FrostWire sends it.
 
-  - fix(node): nodes forget peers after five minutes of silence to make room
-    for new peers.
+  - fix(node): a running node forgets peers that were silent for about five
+    minutes, so a full list has room for new ones again. Before, it kept every
+    peer until it stopped. Peers with a session stay.
 
   - fix(app): searches travel up to seven hops through a node, as in FrostWire.
     A node stopped them after three, so searches passing through one reached
