@@ -1433,6 +1433,7 @@ impl Node {
             }
             return;
         }
+        let first = s.ack_unsent == 0;
         if !self.accept_in_order(host, &pkt, &peer, now_ms) {
             return;
         }
@@ -1456,13 +1457,12 @@ impl Node {
                 break;
             }
         }
-        let s = some_or!(self.sessions.get_mut(&pkt.cid));
-        let (unsent, first) = (s.ack_unsent, s.ack_unsent == 1);
+        let s = some_or!(self.sessions.get(&pkt.cid));
         match self.cfg.ack_policy {
             AckPolicy::Delayed {
                 every,
                 max_delay_ms,
-            } if unsent < every => {
+            } if s.ack_unsent < every => {
                 if first {
                     self.ack_pending.push(pkt.cid);
                     self.ack_due_ms.get_or_insert(now_ms + max_delay_ms);

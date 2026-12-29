@@ -231,7 +231,7 @@ fn node_paths(c: &mut Criterion) {
             b.iter(|| node.on_datagram(&mut host, from, black_box(&miss)))
         });
     }
-    // The steady-state hot path: an authenticated in-order DATA packet is looked up, verified and
+    // The steady-state hot path: an authenticated DATA packet is looked up, verified and
     // delivered to the application, then acknowledged: one signed DATA_ACK per packet as the Java
     // node does ("immediate"), or one cumulative DATA_ACK per eight packets and per burst
     // ("delayed", the relay profile).
@@ -240,11 +240,12 @@ fn node_paths(c: &mut Criterion) {
         max_delay_ms: 5,
     };
     let policies = [
-        ("immediate", AckPolicy::Immediate, false),
-        ("delayed", delayed, false),
-        ("delayed_batch", delayed, true),
+        ("immediate", AckPolicy::Immediate, false, false),
+        ("delayed", delayed, false, false),
+        ("delayed_reordered", delayed, false, true),
+        ("delayed_batch", delayed, true, false),
     ];
-    for (name, policy, batch) in policies {
+    for (name, policy, batch, reorder) in policies {
         for sessions in [1usize, 1000] {
             for len in [100usize, 1000] {
                 g.throughput(Throughput::Elements(1));
@@ -257,7 +258,12 @@ fn node_paths(c: &mut Criterion) {
                             let (mut node, mut host, peers) = established(sessions, policy, batch);
                             let peer = &peers[sessions - 1];
                             let node_pub = *node.public();
-                            let packets = data_packets(peer, &node_pub, chunk as usize, len);
+                            let mut packets = data_packets(peer, &node_pub, chunk as usize, len);
+                            if reorder {
+                                for pair in packets.as_chunks_mut::<2>().0 {
+                                    pair.swap(0, 1);
+                                }
+                            }
                             let start = std::time::Instant::now();
                             for burst in packets.chunks(32) {
                                 let view: Vec<Datagram<'_>> = burst

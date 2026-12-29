@@ -305,14 +305,10 @@ fn test_delayed_acks_are_cumulative_and_leave_after_every_n_packets() {
     assert_eq!(sim.received(n).len(), 4);
 }
 
-#[test]
-fn test_delayed_acks_leave_when_the_delay_expires_or_the_driver_flushes() {
-    let (mut sim, n, peer) = delayed(100, 20);
-    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"a"));
-    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 2, 0, b"b"));
+fn assert_delayed_ack_through_two(sim: &mut Sim, n: usize, peer: &RawPeer) {
     // The node asks to be woken for the acknowledgement it owes.
     let due = sim.machines[n].node.next_deadline_ns().expect("deadline");
-    assert!(due <= sim.now_ns + 21_000_000, "due within the 20 ms delay");
+    assert!(due <= sim.now_ns + 20_000_000, "due within the 20 ms delay");
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = std::rc::Rc::clone(&seen);
     sim.filter = Some(Box::new(move |_, _, b| {
@@ -328,8 +324,45 @@ fn test_delayed_acks_leave_when_the_delay_expires_or_the_driver_flushes() {
         .map(|o| o.2)
         .collect();
     assert_eq!(acks, [2], "one cumulative acknowledgement");
-    // A burst the driver ends with flush_acks is acknowledged at once.
     sim.filter = None;
+}
+
+fn delayed_after_gap() -> (Sim, usize, RawPeer) {
+    let (mut sim, n, peer) = delayed(100, 20);
+    for seq in [2, 1] {
+        let data = peer.protected(PacketType::Data, seq, 0, &[seq as u8]);
+        assert!(sim.inject(n, peer.addr, &data).is_empty());
+    }
+    let delivered: Vec<_> = sim.received(n).iter().map(|r| r.1[0]).collect();
+    assert_eq!(delivered, [1, 2]);
+    (sim, n, peer)
+}
+
+/// Closing a gap starts the delay for all packets released together.
+#[test]
+fn test_delayed_ack_after_gap_expires_on_time() {
+    let (mut sim, n, peer) = delayed_after_gap();
+    assert_delayed_ack_through_two(&mut sim, n, &peer);
+}
+
+/// The driver can acknowledge both packets as soon as the gap closes.
+#[test]
+fn test_delayed_ack_after_gap_flushes_at_once() {
+    let (mut sim, n, peer) = delayed_after_gap();
+    let m = &mut sim.machines[n];
+    m.node.flush_acks(&mut m.host);
+    assert_eq!(m.host.outbox.len(), 1, "one cumulative acknowledgement");
+    let (ty, _, ack, _) = peer.open(&m.host.outbox[0].1).expect("ack");
+    assert_eq!((ty, ack), (PacketType::DataAck, 2));
+}
+
+#[test]
+fn test_delayed_acks_leave_when_the_delay_expires_or_the_driver_flushes() {
+    let (mut sim, n, peer) = delayed(100, 20);
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"a"));
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 2, 0, b"b"));
+    assert_delayed_ack_through_two(&mut sim, n, &peer);
+    // A burst the driver ends with flush_acks is acknowledged at once.
     sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 3, 0, b"c"));
     let now = sim.now_ns;
     let m = &mut sim.machines[n];
