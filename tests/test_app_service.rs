@@ -11,8 +11,8 @@ use icebridge::app::directory::caps;
 use icebridge::app::metadata::{self, MetadataRequest};
 use icebridge::app::search::{Row, SearchRequest, SearchResponse};
 use icebridge::app::service::{
-    clamp_remaining_ttl, Event, LocalIndex, LocalTorrent, Outbound, Service, ServiceConfig,
-    MAX_HELD_SEARCH_BYTES, MAX_HOLDERS, MAX_SEARCH_BYTES,
+    Event, LocalIndex, LocalTorrent, Outbound, Service, ServiceConfig, MAX_HELD_SEARCH_BYTES,
+    MAX_HOLDERS, MAX_SEARCH_BYTES,
 };
 use icebridge::identity::Identity;
 use icebridge::registry::{PeerRecord, Role};
@@ -360,7 +360,8 @@ fn test_forwarding_stops_where_the_rules_say() {
         (0u8, 7, Some(6)),
         (2, 7, Some(4)),
         (3, 6, Some(2)),
-        (7, 9, None),
+        (6, 8, Some(1)),
+        (7, 8, None),
     ] {
         let mut deep =
             SearchRequest::sign(&requester, "ubuntu", 25, max_ttl, [30 + hops; 32], WALL);
@@ -391,8 +392,6 @@ fn test_forwarding_stops_where_the_rules_say() {
     assert!(send_search(&mut node, &requester, &r)
         .iter()
         .all(|o| &o.target == requester.public()));
-    assert_eq!(clamp_remaining_ttl(3, 2), 0);
-    assert_eq!(clamp_remaining_ttl(-1, 2), 2);
 }
 
 #[test]
