@@ -379,3 +379,19 @@ fn test_invalid_responses_are_refused() {
         std::panic::catch_unwind(|| SearchResponse::sign(&me, vec![], 0, vec![], 0, true)).is_err()
     );
 }
+
+#[test]
+fn test_forwarded_searches_keep_as_many_hops_as_java_gives_them() {
+    let v = load("app_search.json");
+    let cases = list(&v, "remaining_ttl");
+    assert!(cases.len() > 100);
+    let n = |c: &serde_json::Value, key: &str| i32::try_from(c[key].as_i64().unwrap()).unwrap();
+    for c in cases {
+        let (hops, requested) = (n(c, "hops"), n(c, "requested"));
+        assert_eq!(
+            icebridge::app::service::clamp_remaining_ttl(hops, requested),
+            n(c, "remaining"),
+            "{requested} hops asked for after {hops}"
+        );
+    }
+}

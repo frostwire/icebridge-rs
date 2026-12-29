@@ -2,6 +2,8 @@ package com.frostwire.search.relay;
 
 import static com.frostwire.search.relay.AppVectorGen.*;
 
+import com.frostwire.search.relay.icebridge.IceBridgeConfig;
+import com.frostwire.search.relay.icebridge.IceBridgeTopology;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -82,6 +84,23 @@ final class SearchVectors {
         full);
   }
 
+  /** The hops a forwarded search may still travel, with the limits both apps set at startup. */
+  static List<Map<String, Object>> remainingTtl() {
+    IceBridgeTopology topology = IceBridgeTopology.get();
+    topology.applyForRole(IceBridgeConfig.Role.BOTH);
+    List<Map<String, Object>> cases = new ArrayList<>();
+    for (int hops = -1; hops <= 9; hops++) {
+      for (int requested = -1; requested <= 8; requested++) {
+        cases.add(
+            obj(
+                "hops", hops,
+                "requested", requested,
+                "remaining", topology.clampRemainingTtl(hops, requested)));
+      }
+    }
+    return cases;
+  }
+
   static Map<String, Object> generate() throws Exception {
     IdentityKeys a = IdentityKeys.fromSeed(seed(1));
     IdentityKeys b = IdentityKeys.fromSeed(seed(2));
@@ -90,6 +109,8 @@ final class SearchVectors {
     top.put("area", "app_search");
     top.put("requester_seed", hex(seed(1)));
     top.put("responder_seed", hex(seed(2)));
+
+    top.put("remaining_ttl", remainingTtl());
 
     // ---- requests: a signed request, forwarded copies, and a long keyword string ----
     List<Map<String, Object>> requests = new ArrayList<>();

@@ -355,22 +355,28 @@ fn test_forwarding_stops_where_the_rules_say() {
     assert!(send_search(&mut leaf, &requester, &r)
         .iter()
         .all(|o| &o.target == requester.public()));
-    // The soft maximum of three hops: a request that already took two hops gets one more.
-    let deep = SearchRequest::sign(&requester, "ubuntu", 25, 4, [3; 32], WALL)
-        .with_next_hop(&[7; 32], 3)
-        .unwrap()
-        .with_next_hop(&[8; 32], 2)
-        .unwrap();
-    let mut node = forwarder_with_peers(5);
-    let out = send_search(&mut node, &requester, &deep);
-    let hop = out
-        .iter()
-        .find(|o| &o.target != requester.public())
-        .map(|o| {
-            SearchRequest::from_json(mesh::MeshView::decode(&o.payload).unwrap().payload()).unwrap()
-        })
-        .unwrap();
-    assert_eq!(hop.ttl, 1);
+    // Seven hops at most, as in Java: a request keeps its hops until it has taken seven of them.
+    for (hops, max_ttl, expected) in [
+        (0u8, 7, Some(6)),
+        (2, 7, Some(4)),
+        (3, 6, Some(2)),
+        (7, 9, None),
+    ] {
+        let mut deep =
+            SearchRequest::sign(&requester, "ubuntu", 25, max_ttl, [30 + hops; 32], WALL);
+        for hop in 0..hops {
+            deep = deep.with_next_hop(&[50 + hop; 32], deep.ttl - 1).unwrap();
+        }
+        let mut node = forwarder_with_peers(5);
+        let forwarded = send_search(&mut node, &requester, &deep)
+            .iter()
+            .find(|o| &o.target != requester.public())
+            .map(|o| {
+                let view = mesh::MeshView::decode(&o.payload).unwrap();
+                SearchRequest::from_json(view.payload()).unwrap().ttl
+            });
+        assert_eq!(forwarded, expected, "after {hops} hops");
+    }
     // Peers already on the path, the sender and the requester are never chosen.
     let mut node = service(2, Index::default(), config());
     for key in [[7u8; 32], [8; 32], *requester.public()] {

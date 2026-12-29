@@ -37,8 +37,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub const MAX_REQUEST_BYTES: usize = 24 * 1024;
 /// Entries of the replay table.
 pub const MAX_REPLAY_ENTRIES: usize = 4096;
-/// Hops a search may still travel once it has taken `hops` of them, at most (`softMax`).
-pub const SOFT_MAX_HOPS: i32 = 3;
+/// Hops a search may take in all (`softMax`, which Java's `applyForRole` sets to seven at startup).
+pub const SOFT_MAX_HOPS: i32 = 7;
 /// Torrents whose signed chunks are cached for repeat requests.
 pub const TORRENT_CACHE_ENTRIES: usize = 32;
 /// Milliseconds a cached torrent stays valid.
@@ -351,7 +351,7 @@ fn common_publisher(rows: &[Row]) -> Option<[u8; 32]> {
 /// ```
 /// use icebridge::app::service::clamp_remaining_ttl;
 /// assert_eq!(clamp_remaining_ttl(0, 2), 2);
-/// assert_eq!(clamp_remaining_ttl(2, 5), 1); // the soft maximum of three hops
+/// assert_eq!(clamp_remaining_ttl(3, 6), 4); // the soft maximum of seven hops
 /// assert_eq!(clamp_remaining_ttl(0, 0), 0);
 /// ```
 #[must_use]
@@ -360,10 +360,7 @@ pub fn clamp_remaining_ttl(hops_so_far: i32, requested: i32) -> i32 {
         return 0;
     }
     let hops = hops_so_far.max(0);
-    if hops + requested > SOFT_MAX_HOPS {
-        return (SOFT_MAX_HOPS - hops).max(0);
-    }
-    requested
+    requested.min(SOFT_MAX_HOPS.saturating_sub(hops)).max(0)
 }
 
 impl<I: LocalIndex> Service<I> {

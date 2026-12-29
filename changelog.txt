@@ -15,6 +15,10 @@ UNRELEASED
     cost one per row and target). Each searched peer now gets its own request
     nonce, as FrostWire sends it.
 
+  - fix(app): searches travel up to seven hops through a node, as in FrostWire.
+    A node stopped them after three, so searches passing through one reached
+    fewer peers.
+
   - security(relay): icebridge-relay mine writes the seed readable by its owner
     only, and refuses to overwrite an existing file.
 
