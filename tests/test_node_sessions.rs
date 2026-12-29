@@ -850,3 +850,83 @@ fn test_a_higher_key_peer_that_restarts_in_the_ready_millisecond_reconnects() {
         "restarted higher peer still disconnected after 16 s"
     );
 }
+
+/// A silent peer frees its slot for a new inbound session and direct replies.
+#[test]
+fn silent_peer_frees_space_for_a_new_session() {
+    let mut sim = Sim::new(1);
+    let a = sim.add(
+        1,
+        Config {
+            max_peers: 1,
+            ..easy()
+        },
+    );
+    let silent = sim.add(2, easy());
+    introduce(&mut sim, a, silent);
+    sim.run_for(301_000);
+    sim.with(a, |n, h| n.on_timeout(h));
+
+    let b = sim.add(3, easy());
+    let addr = sim.machines[a].addr;
+    assert!(sim.with(b, |n, h| n.connect(h, addr)).is_some());
+    sim.run_for(300);
+    let pb = sim.public(b);
+    let node = &sim.machines[a].node;
+    assert!(node.is_established(&pb));
+    assert!(
+        node.registry().lookup(&pb).is_some(),
+        "new peer missing from full registry"
+    );
+    assert!(sim.with(a, |n, h| n.deliver(h, &pb, b"reply")));
+    sim.run_for(300);
+    assert_eq!(sim.received(b), &[(sim.public(a), b"reply".to_vec())]);
+}
+
+/// Incoming traffic keeps a session's peer registered beyond five minutes.
+#[test]
+fn active_session_keeps_its_registry_entry() {
+    let mut sim = Sim::new(1);
+    let a = sim.add(1, easy());
+    let b = sim.add(2, easy());
+    introduce(&mut sim, b, a);
+    let pa = sim.public(a);
+    for _ in 0..6 {
+        assert!(sim.with(b, |n, h| n.deliver(h, &pa, b"ping")));
+        sim.run_for(60_000);
+        sim.with(a, |n, h| n.on_timeout(h));
+    }
+    let node = &sim.machines[a].node;
+    assert_eq!(sim.received(a).len(), 6);
+    assert!(node.is_established(&sim.public(b)));
+    assert!(node.registry().lookup(&sim.public(b)).is_some());
+}
+
+/// Registration starts a full lifetime without scheduling a wake-up.
+#[test]
+fn zero_timestamp_peer_expires_on_a_later_timeout_pass() {
+    let mut sim = Sim::new(1);
+    let a = sim.add(1, easy());
+    let peer = [2; 32];
+    sim.with(a, |n, h| {
+        let rec = PeerRecord::new(peer, "127.0.0.1".into(), 6889, Role::Client, 0, None);
+        assert!(n.registry_mut().register(rec, h.wall_ms));
+        assert_eq!(n.next_deadline_ns(), None);
+    });
+    sim.run_for(299_000);
+    sim.with(a, |n, h| {
+        n.on_timeout(h);
+        assert_eq!(n.registry().lookup(&peer).map(|r| r.last_seen_ms), Some(0));
+        assert_eq!(n.next_deadline_ns(), None);
+    });
+    sim.run_for(2_000);
+    sim.with(a, |n, h| {
+        n.on_timeout(h);
+        assert!(n.registry().lookup(&peer).is_some());
+    });
+    sim.run_for(28_000);
+    sim.with(a, |n, h| {
+        n.on_timeout(h);
+        assert!(n.registry().is_empty());
+    });
+}

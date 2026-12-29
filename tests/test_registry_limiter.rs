@@ -34,6 +34,7 @@ fn test_registry_keeps_the_newer_record_and_the_known_version() {
         r.lookup(&[1; 32]).map(|p| p.host.as_str()),
         Some("10.0.0.1")
     );
+    assert_eq!(r.evict_stale(102, 2), 0);
     // Newer one replaces and inherits the version it lacks.
     assert!(r.register(rec(1, "10.0.0.2", Role::Both, 200), 102));
     let p = r.lookup(&[1; 32]).expect("peer");
@@ -45,6 +46,8 @@ fn test_registry_keeps_the_newer_record_and_the_known_version() {
     let new = "10.0.0.2:6889".parse().expect("addr");
     assert_eq!(r.expected_peer(&old), None);
     assert_eq!(r.expected_peer(&new), Some([1; 32]));
+    assert_eq!(r.evict_stale(104, 2), 1);
+    assert_eq!(r.expected_peer(&new), None);
 }
 
 #[test]

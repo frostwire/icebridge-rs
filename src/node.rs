@@ -64,6 +64,10 @@ const RETRANSMIT_TIMEOUT_MS: u64 = 15_000;
 const SESSION_IDLE_MS: u64 = 120_000;
 /// Registry liveness refresh cadence for a stable session, wall-clock milliseconds.
 const REGISTRY_TOUCH_INTERVAL_MS: u64 = 30_000;
+/// Allow for both session idle expiry and the delay between registry touches.
+const PEER_TTL_MS: u64 = 300_000;
+/// Minimum time between scans for silent peers.
+const REGISTRY_SWEEP_INTERVAL_MS: u64 = 30_000;
 /// Retransmissions before the association is abandoned.
 const MAX_RETRIES: u32 = 5;
 /// Packets in flight per session.
@@ -257,6 +261,8 @@ pub struct Node {
     cfg: Config,
     /// Known peers.
     registry: PeerRegistry,
+    /// Monotonic time of the last registry scan.
+    last_registry_sweep_ms: u64,
     /// Sessions by connection id.
     sessions: SessionMap,
     /// Session ids by remote address.
@@ -375,6 +381,7 @@ impl Node {
         let packet_rate = cfg.packet_rate_global;
         Self {
             registry: PeerRegistry::new(cfg.max_peers, cfg.max_qps_per_key),
+            last_registry_sweep_ms: 0,
             identity,
             cfg,
             sessions: HashMap::with_hasher(SeededState(seed | 1)),
@@ -2274,6 +2281,8 @@ impl Node {
     }
 
     /// Run everything due at `host.now_ns()`: retransmit, expire, flush.
+    /// Check for peers silent for five minutes at most once every 30 seconds.
+    /// This check never schedules a wake-up.
     ///
     /// ```
     /// use icebridge::identity::Identity;
@@ -2292,6 +2301,10 @@ impl Node {
             return;
         }
         let now_ms = host.now_ns() / 1_000_000;
+        if now_ms.saturating_sub(self.last_registry_sweep_ms) >= REGISTRY_SWEEP_INTERVAL_MS {
+            self.last_registry_sweep_ms = now_ms;
+            self.registry.evict_stale(host.wall_ms(), PEER_TTL_MS);
+        }
         if self.ack_due_ms.is_some_and(|d| d <= now_ms) {
             self.flush_acks(host);
         }

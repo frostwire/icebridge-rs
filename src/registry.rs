@@ -117,6 +117,14 @@ impl PeerRecord {
 /// At most this many forwarders from one /24 are preferred in a selection.
 const MAX_FORWARD_PER_SUBNET: usize = 2;
 
+/// A peer and its local expiry information.
+struct Entry {
+    /// The record returned to callers.
+    record: PeerRecord,
+    /// Local activity time, independent of the timestamp in an announcement.
+    active_ms: u64,
+}
+
 /// The peer table, bounded by `max_peers`, with registrations rate limited per key.
 ///
 /// ```
@@ -126,7 +134,7 @@ const MAX_FORWARD_PER_SUBNET: usize = 2;
 /// ```
 pub struct PeerRegistry {
     /// Records by key.
-    by_pub: HashMap<[u8; 32], PeerRecord>,
+    by_pub: HashMap<[u8; 32], Entry>,
     /// Dialable address to key, for `expected_peer`.
     by_addr: HashMap<SocketAddr, [u8; 32]>,
     /// Most peers held.
@@ -180,10 +188,15 @@ impl PeerRegistry {
         self.by_pub.is_empty()
     }
 
-    /// Index a record's dialable address.
-    fn index(&mut self, rec: &PeerRecord) {
-        if let Some(a) = rec.socket_addr() {
-            self.by_addr.insert(a, rec.public);
+    /// Replace the record and keep its address index in sync.
+    fn store(&mut self, record: PeerRecord, active_ms: u64) {
+        let public = record.public;
+        let addr = record.socket_addr();
+        if let Some(old) = self.by_pub.insert(public, Entry { record, active_ms }) {
+            self.unindex(&old.record);
+        }
+        if let Some(a) = addr {
+            self.by_addr.insert(a, public);
         }
     }
 
@@ -207,7 +220,7 @@ impl PeerRegistry {
     /// assert!(r.register(a, 5));
     /// assert!(!r.register(b, 5)); // full
     /// ```
-    pub fn register(&mut self, record: PeerRecord, now_ms: u64) -> bool {
+    pub fn register(&mut self, mut record: PeerRecord, now_ms: u64) -> bool {
         if record.host.trim().is_empty()
             || record.host.len() > 253
             || record.rudp_port == 0
@@ -221,22 +234,16 @@ impl PeerRegistry {
         if !self.limiter.try_acquire(record.public, now_ms) {
             return false;
         }
-        if let Some(existing) = self.by_pub.get(&record.public) {
-            if record.last_seen_ms < existing.last_seen_ms {
+        if let Some(existing) = self.by_pub.get_mut(&record.public) {
+            if record.last_seen_ms < existing.record.last_seen_ms {
+                existing.active_ms = now_ms;
                 return true;
             }
-            let mut merged = record;
-            if merged.version.is_empty() {
-                merged.version.clone_from(&existing.version);
+            if record.version.is_empty() {
+                record.version.clone_from(&existing.record.version);
             }
-            let old = existing.clone();
-            self.unindex(&old);
-            self.index(&merged);
-            self.by_pub.insert(merged.public, merged);
-        } else {
-            self.index(&record);
-            self.by_pub.insert(record.public, record);
         }
+        self.store(record, now_ms);
         true
     }
 
@@ -259,24 +266,13 @@ impl PeerRegistry {
         if host.trim().is_empty() || host.len() > 253 || port == 0 {
             return;
         }
-        let existing = self.by_pub.get(&public).cloned();
-        let rec = match existing {
-            Some(e) => {
-                self.unindex(&e);
-                PeerRecord::new(
-                    public,
-                    host.to_owned(),
-                    port,
-                    e.role,
-                    now_ms,
-                    Some(e.version),
-                )
-            }
+        let (role, version) = match self.lookup(&public) {
+            Some(r) => (r.role, Some(r.version.clone())),
             None if self.by_pub.len() >= self.max_peers => return,
-            None => PeerRecord::new(public, host.to_owned(), port, Role::Client, now_ms, None),
+            None => (Role::Client, None),
         };
-        self.index(&rec);
-        self.by_pub.insert(public, rec);
+        let rec = PeerRecord::new(public, host.to_owned(), port, role, now_ms, version);
+        self.store(rec, now_ms);
     }
 
     /// Refresh the last-seen time of a known peer.
@@ -290,7 +286,8 @@ impl PeerRegistry {
     /// ```
     pub fn touch(&mut self, public: &[u8; 32], now_ms: u64) {
         if let Some(r) = self.by_pub.get_mut(public) {
-            r.last_seen_ms = now_ms;
+            r.record.last_seen_ms = now_ms;
+            r.active_ms = now_ms;
         }
     }
 
@@ -302,7 +299,7 @@ impl PeerRegistry {
     /// ```
     #[must_use]
     pub fn lookup(&self, public: &[u8; 32]) -> Option<&PeerRecord> {
-        self.by_pub.get(public)
+        self.by_pub.get(public).map(|e| &e.record)
     }
 
     /// The key of the peer known to listen at `addr`.
@@ -341,8 +338,12 @@ impl PeerRegistry {
         if max == 0 {
             return Vec::new();
         }
-        let mut eligible: Vec<&PeerRecord> =
-            self.by_pub.values().filter(|r| r.can_forward()).collect();
+        let mut eligible: Vec<&PeerRecord> = self
+            .by_pub
+            .values()
+            .map(|e| &e.record)
+            .filter(|r| r.can_forward())
+            .collect();
         // Sort first so the shuffle is deterministic for a given random source.
         eligible.sort_by_key(|r| r.public);
         for i in (1..eligible.len()).rev() {
@@ -395,6 +396,7 @@ impl PeerRegistry {
         let mut eligible: Vec<&PeerRecord> = self
             .by_pub
             .values()
+            .map(|e| &e.record)
             .filter(|r| !forwarders_only || r.can_forward())
             .collect();
         eligible.sort_by_key(|r| r.public);
@@ -405,7 +407,8 @@ impl PeerRegistry {
         eligible
     }
 
-    /// Drop peers not seen for `ttl_ms`; returns how many.
+    /// Drop peers last registered, learned or touched locally at least `ttl_ms` ago.
+    /// Returns the number removed. A zero TTL disables eviction.
     ///
     /// ```
     /// use icebridge::registry::PeerRegistry;
@@ -417,16 +420,15 @@ impl PeerRegistry {
         if ttl_ms == 0 {
             return 0;
         }
-        let cutoff = now_ms.saturating_sub(ttl_ms);
         let stale: Vec<[u8; 32]> = self
             .by_pub
             .values()
-            .filter(|r| r.last_seen_ms < cutoff)
-            .map(|r| r.public)
+            .filter(|e| now_ms.saturating_sub(e.active_ms) >= ttl_ms)
+            .map(|e| e.record.public)
             .collect();
         for k in &stale {
             if let Some(r) = self.by_pub.remove(k) {
-                self.unindex(&r);
+                self.unindex(&r.record);
             }
         }
         self.limiter.evict_idle(now_ms, ttl_ms.max(60_000));
