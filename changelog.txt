@@ -42,6 +42,9 @@ UNRELEASED
     stderr how to support development: https://www.frostwire.com/give. stdout
     is unchanged.
 
+  - ci: coverage below the floor, an empty report or a failed benchmark turns
+    the run red; a pipe to tee hid them.
+
 0.0.4 (2026-12-16)
 
   - Upgrade the optional rendezvous driver to frostwire-dht 0.2.0.

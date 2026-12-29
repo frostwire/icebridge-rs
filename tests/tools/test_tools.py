@@ -1,6 +1,7 @@
 """Tests of the CI helper scripts: run with `python3 -m unittest discover -s tests/tools`."""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -55,8 +56,36 @@ class CoverageSummary(unittest.TestCase):
         self.assertNotIn("tests/x.rs", text)
         self.assertIn("| Lines | 10 | 20 | 50.0% |", text)
 
-    def test_an_empty_report_is_not_a_failure(self):
-        self.assertEqual(0, self.run_main({}, "--fail-under-line", "90"))
+    def test_an_empty_report_fails_only_when_there_is_a_floor(self):
+        self.assertEqual(1, self.run_main({}, "--fail-under-line", "90"))
+        self.assertEqual(0, self.run_main({}))
+
+
+class Workflows(unittest.TestCase):
+    """GitHub runs a step without `shell:` as `bash -e`, where `gate | tee` succeeds when the gate fails.
+    `shell: bash` adds pipefail."""
+
+    PIPED = re.compile(r"^\s*(?:run:\s*)?(?!#|echo\b|run:\s*echo\b)\S.*\|\s*tee\b")
+
+    def hidden(self, text):
+        """The lines that pipe a command into tee in a job where its failure is lost."""
+        jobs = re.split(r"(?m)^(?=  [\w-]+:\s*$)", text)
+        found = []
+        for job in jobs:
+            safe = re.search(r"(?m)^\s+shell: bash\s*$", job) or "pipefail" in job or "PIPESTATUS" in job
+            found += [line.strip() for line in job.splitlines() if not safe and self.PIPED.match(line)]
+        return found
+
+    def test_no_job_hides_a_failure_behind_tee(self):
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            with self.subTest(path.name):
+                self.assertEqual([], self.hidden(path.read_text()))
+
+    def test_the_check_finds_a_hidden_failure(self):
+        job = "jobs:\n  one:\n    steps:\n      - run: |\n          make gate | tee out\n"
+        self.assertEqual(["make gate | tee out"], self.hidden(job))
+        self.assertEqual([], self.hidden(job.replace("    steps:", "    defaults:\n      run:\n        shell: bash\n    steps:")))
+        self.assertEqual([], self.hidden(job.replace("make gate", "echo done")))
 
 
 class DocExamples(unittest.TestCase):

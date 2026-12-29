@@ -6,7 +6,7 @@ Usage: coverage_summary.py <title> <llvm-cov.json> [--fail-under-line PERCENT] [
 Prints the totals (lines, functions, regions), then one row per source file, lowest line coverage
 first (`--worst N` limits the rows). CI appends the output to $GITHUB_STEP_SUMMARY, where the tables
 render as HTML on the run page. With --fail-under-line the exit status is 1 when total line
-coverage is below PERCENT. Only files under src/ count.
+coverage is below PERCENT, or when the report has no lines. Only files under src/ count.
 """
 import argparse
 import json
@@ -77,7 +77,10 @@ def main(argv=None):
     print(render(args.title, files, args.worst))
     if args.fail_under_line is not None:
         covered, count = totals_of(files, "lines")
-        if count and 100.0 * covered / count < args.fail_under_line:
+        if not count:
+            print("The report has no source lines, so the floor cannot be checked.")
+            return 1
+        if 100.0 * covered / count < args.fail_under_line:
             print(f"Line coverage {pct(covered, count)} is below the floor of {args.fail_under_line}%.")
             return 1
     return 0

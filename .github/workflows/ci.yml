@@ -48,6 +48,10 @@ jobs:
   coverage:
     name: coverage report and floor
     runs-on: ubuntu-24.04
+    # `shell: bash` adds pipefail: without it `gate | tee` succeeds when the gate fails.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
