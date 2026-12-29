@@ -23,7 +23,8 @@ on every push and nightly:
 | Java node as relay between two Rust leaves (RELAY_RESPONSE) | passes |
 | Rust node as relay between two Java leaves | passes |
 | 12 percent datagram loss both ways, adjacent datagrams swapped on the way to the Rust node, 10 fragmented messages sent one at a time and a 5 KB reply | passes. Reordering toward Java is not tested because Java cannot take it (next row), and a burst of messages through the lossy link outlasts the five retries on slow CI runners |
-| Key rotation (a peer restarting with a new connection id) | covered in Rust simulation only, not yet against Java |
+| Java acknowledges a new connection for the same key and still delivers to the original Rust node while the handshake is unfinished | passes |
+| Rust restarts with the same key on a new port, registers that address with Java and exchanges messages both ways | passes |
 | Hostile packets and the fuzz corpus replayed against the Java node | not done |
 | Burst of 30 under heavy reordering | Java to Java collapses (15 to 19 of 30 delivered in 25 s at 50 % delayed); a Rust receiver delivers all 30 in under 0.3 s because it buffers ahead of a gap; a Java receiver still limits what Rust sends it (numbers in `docs/PERFORMANCE.md`) |
 | A Java client searches a Rust node (signed request, 14 rows in 3 signed chunks, an empty answer for a miss), verified by Java's own `SearchResponseVerifier` | passes |
@@ -43,19 +44,18 @@ on every push and nightly:
   with the top bit set is a negative long; the Rust decoder maps both to `None`.
 * The wire carries a `u32` fragment index; Java reads it as a signed int, so a "negative" index is
   just a value at or above 2^31 and is rejected like any index at or above the fragment total.
-* Java never sends a HELLO_ACK for a second HELLO from a different address, only for a repeat from
-  the address that opened the session; the Rust node does the same.
-* A HELLO carries no destination address, so it can be replayed. Java replaces an authenticated
-  association as soon as a fresh HELLO arrives; the Rust node answers it but keeps the old one, and
-  moves its queue only when the new one authenticates (HELLO_FINISH). The unsent tail of a fragmented
-  message whose head was already acknowledged is not moved.
-  An unfinished inbound handshake never carries data and is not the session of its address.
+* For an existing connection ID, both nodes answer a repeated HELLO only from the address
+  that opened the connection.
+* A HELLO carries no destination address, so it can be replayed. Both nodes can acknowledge a
+  new connection ID from another address while keeping the authenticated session. The replacement
+  takes over only after HELLO_FINISH proves possession of the key. Rust then moves the queue,
+  excluding the tail of a fragmented message whose head was already acknowledged.
 * One association per peer: an inbound handshake that authenticates replaces every other session
   with that key. After a lossy simultaneous open the node with the lower key does not finish the
   inbound handshake while its own dial is answered, so both ends keep the lower key's dial. Java
   keeps it too, because it drops its own dial when it answers a HELLO.
-* A key that already has a session may pass the session and subnet caps by 32 while it replaces
-  it. Java lets such a key pass them without a bound.
+* Both nodes bound unfinished handshakes during replacement. Rust keeps at most four per key
+  and allows up to 32 extra sessions above the global and subnet limits.
 * A source over its own HELLO quota takes nothing from the global HELLO budget, and HELLO_ACKs are
   admitted only for a dial in progress, from a budget of their own. Java charges the global budget
   first, for every HELLO and HELLO_ACK.

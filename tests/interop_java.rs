@@ -221,6 +221,68 @@ fn test_rust_discovers_a_java_node_and_both_exchange_messages() {
     assert_eq!(rust.recv(), (java.public, b"hello rust".to_vec()));
 }
 
+/// Establish a session from Rust and verify the Java peer can reply on it.
+fn exchange(java: &mut Java, rust: &Rust, request: &[u8], reply: &[u8]) {
+    rust.know(&java.public, java.addr(), Role::Both);
+    java.register(rust.handle.public(), rust.handle.local_addr(), "BOTH");
+    assert!(rust.handle.deliver(java.public, request.to_vec()));
+    assert_eq!(java.recv(), (*rust.handle.public(), request.to_vec()));
+    assert!(java.send(rust.handle.public(), reply));
+    assert_eq!(rust.recv(), (java.public, reply.to_vec()));
+}
+
+/// Java keeps delivering on the established path while a second path awaits FINISH.
+#[test]
+fn test_java_keeps_the_live_session_during_an_unfinished_reconnect() {
+    use icebridge::node::Node;
+    use icebridge::testing::RecordingHost;
+    use icebridge::wire::packet::{PacketType, PacketView};
+    use std::time::SystemTime;
+
+    let Some(cp) = java_cp() else { return };
+    let mut java = Java::start(&cp, &hex(&seed("java-peer")));
+    let key = seed("rust-peer");
+    let rust = Rust::start(key);
+    exchange(&mut java, &rust, b"connected", b"ready");
+
+    // Drive the reconnect one step at a time. Wait for Java to process the
+    // new connection before asking it to send on the established one.
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("second path");
+    socket.connect(java.addr()).expect("connect to Java");
+    socket.set_read_timeout(Some(WAIT)).expect("timeout");
+    let mut next = Node::new(Identity::from_seed(&key), Config::default());
+    let mut host = RecordingHost::default();
+    host.wall_ms = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("wall clock")
+        .as_millis() as u64;
+    let cid = next.connect(&mut host, java.addr()).expect("reconnect");
+    socket.send(&host.sent[0].1).expect("send HELLO");
+    let mut buf = [0; 2048];
+    let n = socket.recv(&mut buf).expect("receive HELLO_ACK");
+    let ack = PacketView::decode(&buf[..n]).expect("handshake packet");
+    assert_eq!(ack.packet_type(), PacketType::HelloAck);
+    assert_eq!(ack.connection_id(), cid);
+
+    assert!(java.send(rust.handle.public(), b"still connected"));
+    assert_eq!(rust.recv(), (java.public, b"still connected".to_vec()));
+}
+
+/// A fresh connection from a different port replaces the old one for the same key.
+#[test]
+fn test_java_reaches_a_rust_node_that_restarted_with_the_same_key() {
+    let Some(cp) = java_cp() else { return };
+    let mut java = Java::start(&cp, &hex(&seed("java-peer")));
+    let key = seed("rust-peer");
+    let first = Rust::start(key);
+    exchange(&mut java, &first, b"before restart", b"first reply");
+
+    // Bind while the first port is occupied so the OS cannot reuse it.
+    let restarted = Rust::start(key);
+    first.handle.shutdown();
+    exchange(&mut java, &restarted, b"after restart", b"second reply");
+}
+
 #[test]
 fn test_large_messages_cross_in_both_directions() {
     let Some(cp) = java_cp() else { return };

@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 env:
-  FROSTWIRE_REF: fa0ed73279fee28b4d4390fbb46e6ce98680554d
+  FROSTWIRE_REF: 2d2645d4c2c04f385ef16fb574ccd0c2b07b7f57
 
 jobs:
   vectors-in-sync:
