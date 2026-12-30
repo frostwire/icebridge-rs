@@ -4,15 +4,17 @@
 //   args:   <control-port> <token> <seed-hex>
 //   stdin:  health | rudp | register <host> <port> | route <pub-hex> <host> <port> |
 //           lookup <count> | probe <host> <port> | send <pub-hex> <protocol> <payload-hex> |
-//           poll <count> | quit
+//           poll <count> | listen | quit
 //   stdout: one line per command: HEALTH <bool>, RUDP <port>, REGISTER <bool>, ROUTE <bool>,
 //           LOOKUP <n> <pub-hex,...>, PROBE <state> <pub-hex|->, SEND <bool>,
-//           POLLED <n> <source-hex>:<protocol>:<payload-hex> ...
+//           POLLED <n> <source-hex>:<protocol>:<payload-hex> ..., LISTENING, and from then on
+//           HEARD <source-hex>:<payload-hex> for each message FrostWire's search gets
 package icebridge.interop;
 
 import com.frostwire.search.relay.IdentityKeys;
 import com.frostwire.search.relay.icebridge.IceBridgeConfig;
 import com.frostwire.search.relay.icebridge.client.IceBridgeClient;
+import com.frostwire.search.relay.icebridge.client.IceBridgeSearchTransport;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.HexFormat;
@@ -83,6 +85,16 @@ public final class ControlClient {
                   .append(HEX.formatHex(m.payload()));
             }
             out("POLLED " + messages.size() + sb);
+            break;
+          }
+        case "listen":
+          {
+            IceBridgeSearchTransport transport = new IceBridgeSearchTransport(client);
+            transport.addListener(
+                (source, payload, receivedMs) ->
+                    out("HEARD " + HEX.formatHex(source) + ":" + HEX.formatHex(payload)));
+            transport.start();
+            out("LISTENING");
             break;
           }
         case "quit":

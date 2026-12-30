@@ -1168,4 +1168,34 @@ fn test_frostwires_control_client_drives_a_rust_node() {
         polled.ends_with(&format!(":1:{}", hex(b"for the java client"))),
         "{polled}"
     );
+
+    // FrostWire's search waits for messages instead of asking again and again.
+    let requests = || {
+        let mut s = std::net::TcpStream::connect(control.local_addr()).unwrap();
+        write!(
+            s,
+            "GET /metrics HTTP/1.0\r\nX-IceBridge-Token: interop-token\r\n\r\n"
+        )
+        .unwrap();
+        let mut reply = String::new();
+        std::io::Read::read_to_string(&mut s, &mut reply).unwrap();
+        let body = reply.split_once("\r\n\r\n").expect("a body").1;
+        icebridge::json::parse(body.as_bytes())
+            .unwrap()
+            .get("data")
+            .and_then(|d| d.get("controlRequests")?.as_i64())
+            .expect("controlRequests")
+    };
+    assert_eq!(java.ask("listen"), "LISTENING");
+    std::thread::sleep(Duration::from_secs(1));
+    let before = requests();
+    std::thread::sleep(Duration::from_secs(3));
+    let idle = requests() - before - 1;
+    assert!(idle <= 1, "{idle} requests in three idle seconds");
+    assert!(b.deliver(java_pub, b"IBP1\x00\x01while it waits".to_vec()));
+    let heard = java.events.recv_timeout(WAIT).expect("nothing heard");
+    assert!(
+        heard.ends_with(&format!(":{}", hex(b"while it waits"))),
+        "{heard}"
+    );
 }
