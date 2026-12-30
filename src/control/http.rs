@@ -59,7 +59,7 @@ const MIN_SOCKET_TIMEOUT: Duration = Duration::from_millis(1);
 /// A fresh or unauthenticated connection gets a short [`Timeouts::first_request`] wait (2 s by
 /// default) so silent sockets cannot hold the [`MAX_CONNECTIONS`] slots for long. Once a
 /// connection has served an authenticated request, keep-alive waits up to [`Timeouts::idle`]
-/// (60 s by default, covering FrostWire's 300 ms `/poll`, 1 s `/metrics` and 30 s registry sync).
+/// (60 s by default, covering FrostWire's 25 s `/poll`, 1 s `/metrics` and 30 s registry sync).
 /// Every request must finish headers and body within [`Timeouts::request`] (5 s) of its first
 /// byte, and every reply must finish writing within [`Timeouts::write`] (5 s).
 ///
@@ -254,6 +254,7 @@ impl ControlServer {
                         Err(_) => std::thread::sleep(Duration::from_millis(20)),
                     }
                 }
+                api.queue.wake_on_shutdown();
             })?;
         Ok(Self {
             addr: bound,
@@ -459,6 +460,18 @@ fn proves_auth(target: &str, status: u16) -> bool {
     status != 401 && path != "/health" && !path.contains('%')
 }
 
+/// A nonblocking peek detects EOF without consuming a pipelined request.
+fn connected(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let live = match stream.peek(&mut [0]) {
+        Ok(n) => n != 0,
+        Err(e) => e.kind() == io::ErrorKind::WouldBlock,
+    };
+    stream.set_nonblocking(false).is_ok() && live
+}
+
 /// Serve requests on one connection until it closes, times out or the server stops.
 fn serve<B: Backend>(
     stream: &TcpStream,
@@ -593,7 +606,13 @@ fn serve<B: Backend>(
         } else {
             read_body_deadline(&mut reader, stream, length, deadline)?
         };
-        let (status, json) = api.handle(method, target, token.as_deref(), &body);
+        let (status, json) = api.handle_request(
+            method,
+            target,
+            token.as_deref(),
+            &body,
+            Some(&|| !stop.load(Ordering::Relaxed) && connected(stream)),
+        );
         if proves_auth(target, status) {
             authenticated = true;
         }

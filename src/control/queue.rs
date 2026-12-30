@@ -16,8 +16,8 @@
 
 use crate::wire::mesh;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Most messages in one queue.
 pub const DEFAULT_MAX_SIZE: usize = 512;
@@ -56,6 +56,10 @@ pub struct Inbound {
 struct State {
     /// Queues by target; the shared queue is under `None`.
     queues: HashMap<Option<[u8; 32]>, VecDeque<Inbound>>,
+    /// Only the current waiter for a queue may drain it, even after removal and re-registration.
+    waiters: HashMap<Option<[u8; 32]>, u64>,
+    /// Sequence shared across queues so re-registration cannot reuse a waiting poll's ID.
+    next_waiter: u64,
     /// Registered consumers.
     consumers: HashSet<[u8; 32]>,
     /// Whether the shared queue accepts messages.
@@ -64,6 +68,39 @@ struct State {
     messages: usize,
     /// Bytes held.
     bytes: usize,
+}
+
+impl State {
+    /// Whether this queue accepts messages and waiting polls.
+    fn enabled(&self, key: Option<[u8; 32]>) -> bool {
+        key.map_or(self.shared_enabled, |k| self.consumers.contains(&k))
+    }
+
+    /// Take a bounded batch and update the global limits.
+    fn drain(&mut self, key: Option<[u8; 32]>, max: usize) -> Vec<Inbound> {
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        let mut taken_bytes = 0;
+        if let Some(queue) = self.queues.get_mut(&key) {
+            while out.len() < max.min(256) {
+                let Some(front) = queue.front() else { break };
+                if bytes + front.payload.len() > MAX_PAYLOAD_BYTES {
+                    break;
+                }
+                bytes += front.payload.len();
+                taken_bytes += 32 + front.payload.len();
+                if let Some(m) = queue.pop_front() {
+                    out.push(m);
+                }
+            }
+            if queue.is_empty() {
+                self.queues.remove(&key);
+            }
+        }
+        self.messages -= out.len();
+        self.bytes -= taken_bytes;
+        out
+    }
 }
 
 /// The queues. Cheap to share: all methods take `&self`.
@@ -78,6 +115,8 @@ struct State {
 pub struct InboundQueue {
     /// State.
     state: Mutex<State>,
+    /// Signals delivery, cancellation or shutdown.
+    changed: Condvar,
     /// Most messages per queue.
     max_per_queue: usize,
 }
@@ -127,6 +166,7 @@ impl InboundQueue {
                 shared_enabled: true,
                 ..State::default()
             }),
+            changed: Condvar::new(),
             max_per_queue: max.max(1),
         }
     }
@@ -193,6 +233,7 @@ impl InboundQueue {
             return false;
         }
         s.consumers.remove(public);
+        self.cancel_waiter(&mut s, Some(*public));
         true
     }
 
@@ -210,6 +251,9 @@ impl InboundQueue {
             return false;
         }
         s.shared_enabled = enabled;
+        if !enabled {
+            self.cancel_waiter(&mut s, None);
+        }
         true
     }
 
@@ -265,11 +309,7 @@ impl InboundQueue {
     /// search message as is).
     fn offer(&self, key: Option<[u8; 32]>, source: &[u8; 32], payload: &[u8]) -> bool {
         let mut s = self.lock();
-        let enabled = match key {
-            None => s.shared_enabled,
-            Some(k) => s.consumers.contains(&k),
-        };
-        if !enabled
+        if !s.enabled(key)
             || payload.is_empty()
             || payload.len() > MAX_PAYLOAD_BYTES
             || s.messages >= MAX_MESSAGES
@@ -293,6 +333,9 @@ impl InboundQueue {
         });
         s.messages += 1;
         s.bytes += 32 + app.len();
+        if s.waiters.contains_key(&key) {
+            self.changed.notify_all();
+        }
         true
     }
 
@@ -308,29 +351,53 @@ impl InboundQueue {
     /// assert!(q.poll(None, 100).is_empty());
     /// ```
     pub fn poll(&self, target: Option<&[u8; 32]>, max: usize) -> Vec<Inbound> {
-        let key = target.copied();
-        let mut s = self.lock();
-        let mut out = Vec::new();
-        let mut bytes = 0;
-        let mut taken_bytes = 0;
-        if let Some(queue) = s.queues.get_mut(&key) {
-            while out.len() < max.min(256) {
-                let Some(front) = queue.front() else { break };
-                if bytes + front.payload.len() > MAX_PAYLOAD_BYTES {
-                    break;
-                }
-                bytes += front.payload.len();
-                taken_bytes += 32 + front.payload.len();
-                if let Some(m) = queue.pop_front() {
-                    out.push(m);
-                }
-            }
-            if queue.is_empty() {
-                s.queues.remove(&key);
-            }
+        self.poll_wait(target.copied(), max, Duration::ZERO, || true)
+    }
+
+    /// Revoke the current poll before waking it.
+    fn cancel_waiter(&self, s: &mut State, key: Option<[u8; 32]>) {
+        if s.waiters.remove(&key).is_some() {
+            self.changed.notify_all();
         }
-        s.messages -= out.len();
-        s.bytes -= taken_bytes;
-        out
+    }
+
+    /// Synchronize with entering the wait so no poll misses the server's stop signal.
+    pub(super) fn wake_on_shutdown(&self) {
+        let _guard = self.lock();
+        self.changed.notify_all();
+    }
+
+    /// Check ownership and client liveness under the same lock as the drain.
+    pub(super) fn poll_wait(
+        &self,
+        key: Option<[u8; 32]>,
+        max: usize,
+        wait: Duration,
+        live: impl Fn() -> bool,
+    ) -> Vec<Inbound> {
+        let mut s = self.lock();
+        self.cancel_waiter(&mut s, key);
+        if !wait.is_zero() && s.enabled(key) && !s.queues.contains_key(&key) {
+            s.next_waiter = s.next_waiter.wrapping_add(1);
+            let id = s.next_waiter;
+            s.waiters.insert(key, id);
+            let (mut state, _) = self
+                .changed
+                .wait_timeout_while(s, wait, |state| {
+                    state.waiters.get(&key) == Some(&id)
+                        && !state.queues.contains_key(&key)
+                        && live()
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.waiters.get(&key) != Some(&id) {
+                return Vec::new();
+            }
+            state.waiters.remove(&key);
+            s = state;
+        }
+        if s.queues.contains_key(&key) && !live() {
+            return Vec::new();
+        }
+        s.drain(key, max)
     }
 }

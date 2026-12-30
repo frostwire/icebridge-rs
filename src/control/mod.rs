@@ -15,7 +15,7 @@
 //! | `POST /probe` | start or poll an identity handshake with `host:port` (`none`, `pending`, `established`) |
 //! | `GET /lookup?count=&forwarders=` | up to 100 registry peers, in random order |
 //! | `POST /send` | queue an application payload (`targetPub`, `payload`, `protocolId`) for a peer |
-//! | `GET /poll?count=&pub=` | take received messages from the shared queue, or a consumer's |
+//! | `GET /poll?count=&pub=&waitMs=` | take shared or consumer messages, waiting up to 25 seconds over HTTP |
 //! | `POST /consumer` | register or remove a client that polls with its own `pub` |
 //! | `GET /metrics` | counters (the Java field names; those this node does not measure are 0) |
 //! | `GET /events` | the event log (this node keeps none: always `[]`) |
@@ -316,7 +316,8 @@ impl<B: Backend> Api<B> {
     }
 
     /// Handle one request: `method`, the request target (path and query), the token header and the
-    /// body. Returns the HTTP status and the JSON text.
+    /// body. Returns the HTTP status and the JSON text. Direct calls to `/poll` always
+    /// return immediately, even with `waitMs`.
     ///
     /// ```
     /// use icebridge::control::{Api, Backend, BackendStatus};
@@ -347,6 +348,18 @@ impl<B: Backend> Api<B> {
         token: Option<&str>,
         body: &[u8],
     ) -> (u16, String) {
+        self.handle_request(method, target, token, body, None)
+    }
+
+    /// Only HTTP supplies a liveness check and can wait for messages.
+    fn handle_request(
+        &self,
+        method: &str,
+        target: &str,
+        token: Option<&str>,
+        body: &[u8],
+        live: Option<&dyn Fn() -> bool>,
+    ) -> (u16, String) {
         self.requests.fetch_add(1, Ordering::Relaxed);
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let path = percent_decode(path);
@@ -364,7 +377,7 @@ impl<B: Backend> Api<B> {
             ("POST", "/probe") => self.probe(body),
             ("GET", "/lookup") => self.lookup(query),
             ("POST", "/send") => self.send(body),
-            ("GET", "/poll") => self.poll(query),
+            ("GET", "/poll") => self.poll(query, live),
             ("GET", "/metrics") => self.metrics(),
             ("GET", "/events") => Outcome::Ok(Value::Arr(Vec::new())),
             ("GET", "/catalog") => {
@@ -692,7 +705,7 @@ impl<B: Backend> Api<B> {
     }
 
     /// `GET /poll`.
-    fn poll(&self, query: &str) -> Outcome {
+    fn poll(&self, query: &str, live: Option<&dyn Fn() -> bool>) -> Outcome {
         let count = param(query, "count")
             .and_then(|c| c.trim().parse::<i64>().ok())
             .unwrap_or(DEFAULT_POLL_COUNT);
@@ -710,7 +723,17 @@ impl<B: Backend> Api<B> {
                 None => return Outcome::Refused("invalid pub".into()),
             }
         };
-        let messages = self.queue.poll(target.as_ref(), max);
+        let wait_ms = param(query, "waitMs")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(25_000);
+        let messages = match live {
+            Some(live) => {
+                self.queue
+                    .poll_wait(target, max, std::time::Duration::from_millis(wait_ms), live)
+            }
+            None => self.queue.poll(target.as_ref(), max),
+        };
         Outcome::Ok(Value::Arr(
             messages
                 .iter()

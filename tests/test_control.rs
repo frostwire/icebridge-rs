@@ -13,9 +13,10 @@ use icebridge::node::{Config, ProbeState};
 use icebridge::registry::{PeerRecord, Role};
 use icebridge::runtime::spawn;
 use std::io::{Read, Write};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A backend that records what it is asked.
 #[derive(Default)]
@@ -875,6 +876,122 @@ fn http(addr: SocketAddr, request: &str) -> String {
     let mut out = String::new();
     let _ = s.read_to_string(&mut out);
     out
+}
+
+fn start_poll(server: &ControlServer, query: &str) -> TcpStream {
+    let mut client = TcpStream::connect(server.local_addr()).unwrap();
+    write!(
+        client,
+        "GET /poll?{query} HTTP/1.0\r\nX-IceBridge-Token: tok\r\n\r\n"
+    )
+    .unwrap();
+    client
+}
+
+fn poll_reply(mut client: TcpStream) -> Vec<Value> {
+    client
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let body = reply.split_once("\r\n\r\n").unwrap().1;
+    data_of(&parse(body.as_bytes()).unwrap())
+        .as_arr()
+        .unwrap()
+        .to_vec()
+}
+
+/// A message offered during a long poll arrives in that same response.
+#[test]
+fn poll_waits_for_a_message() {
+    let (api, _, queue) = api(0);
+    queue.register_consumer(&[8; 32]);
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    let client = start_poll(&server, &format!("pub={}&waitMs=5000", pub_b64(8)));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(queue.offer_for_target(&[8; 32], &[3; 32], b"hello"));
+    let messages = poll_reply(client);
+    assert_eq!(
+        messages.len(),
+        1,
+        "expected the offered message, got {messages:?}"
+    );
+    assert_eq!(
+        messages[0].get("payload").unwrap().as_str(),
+        Some("aGVsbG8")
+    );
+}
+
+/// Check the response is still pending before triggering a wakeup.
+fn pending_poll(server: &ControlServer, query: &str) -> TcpStream {
+    let client = start_poll(server, query);
+    client
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let error = client.peek(&mut [0]).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    client
+}
+
+/// Only the newest poll can collect messages, and removed queues release their waiters.
+#[test]
+fn poll_ends_on_replacement_or_removal() {
+    let (api, _, queue) = api(0);
+    queue.register_consumer(&[8; 32]);
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    let query = format!("pub={}&waitMs=25000", pub_b64(8));
+    let first = pending_poll(&server, &query);
+    let second = start_poll(&server, &query);
+    assert!(poll_reply(first).is_empty());
+    assert!(queue.unregister_consumer(&[8; 32]));
+    assert!(poll_reply(second).is_empty());
+    assert!(poll_reply(start_poll(&server, &query)).is_empty());
+
+    let shared = pending_poll(&server, "waitMs=25000");
+    assert!(queue.set_shared_enabled(false));
+    assert!(poll_reply(shared).is_empty());
+}
+
+/// An abandoned request cannot drain a message, and shutdown releases a sleeping connection.
+#[test]
+fn poll_preserves_messages_after_disconnect() {
+    let (api, _, queue) = api(0);
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    let client = pending_poll(&server, "waitMs=25000");
+    // Keep the read half to observe the reply. Allow the FIN to reach the server before offering.
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(queue.offer_shared(&[3; 32], b"hello"));
+    assert!(poll_reply(client).is_empty());
+    assert_eq!(poll_reply(start_poll(&server, "waitMs=25000")).len(), 1);
+
+    let client = pending_poll(&server, "waitMs=25000");
+    drop(server);
+    assert!(poll_reply(client).is_empty());
+}
+
+/// A short HTTP wait expires empty. Direct calls ignore even a full-length wait.
+#[test]
+fn poll_timeout_is_http_only() {
+    let (api, _, _) = api(0);
+    let start = Instant::now();
+    assert!(data_of(&call(&api, "GET", "/poll?waitMs=25000", "").1)
+        .as_arr()
+        .unwrap()
+        .is_empty());
+    assert!(start.elapsed() < Duration::from_secs(8));
+
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    let start = Instant::now();
+    assert!(poll_reply(start_poll(&server, "waitMs=200")).is_empty());
+    assert!(start.elapsed() >= Duration::from_millis(180));
+    for query in ["", "waitMs=0", "waitMs=-1", "waitMs=no"] {
+        assert!(poll_reply(start_poll(&server, query)).is_empty());
+    }
 }
 
 #[test]

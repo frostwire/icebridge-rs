@@ -64,6 +64,12 @@ fuzz_target!(|data: &[u8]| {
         let cache = HostCache::parse(text);
         assert_eq!(HostCache::parse(&cache.to_text()), cache);
         let _ = b64::decode_url(text);
+        // Arbitrary wait values cannot change a direct poll of the empty queue.
+        let wait = text.split('&').next().unwrap_or_default();
+        assert_eq!(
+            api().handle("GET", &format!("/poll?waitMs={wait}"), Some("t"), b""),
+            api().handle("GET", "/poll", Some("t"), b"")
+        );
         // The first line is the method and target, the rest the body.
         let (head, body) = text.split_once('\n').unwrap_or((text, ""));
         let (method, target) = head.split_once(' ').unwrap_or(("GET", head));

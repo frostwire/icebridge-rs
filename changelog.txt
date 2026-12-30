@@ -46,6 +46,9 @@ UNRELEASED
   - fix(relay): invalid --bits, --bind and --difficulty values are errors
     instead of silently falling back to the defaults.
 
+  - change(control): clients can wait up to 25 seconds for a message instead
+    of asking the relay three times a second.
+
   - change(node): a peer replacing its session may exceed the session and
     subnet caps, by at most 32 sessions in total.
 

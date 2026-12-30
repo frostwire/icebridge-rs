@@ -101,7 +101,15 @@ candidate for a non-default profile.
 
 `icebridge::control` serves the HTTP/JSON surface of FrostWire's `ControlServer` (loopback, bearer
 token in `X-IceBridge-Token`, URL-safe base64, `{"ok":..,"data"|"error":..}`), so the Java client
-works unchanged against `icebridge-relay run --control 127.0.0.1:6891`. Differences:
+works unchanged against `icebridge-relay run --control 127.0.0.1:6891`.
+
+`GET /poll` returns queued messages immediately. A positive `waitMs` lets an empty shared or
+registered consumer queue wait for a message for up to 25,000 ms. Missing, invalid or nonpositive
+values and unregistered consumers return immediately. A timeout, another poll for the same queue,
+consumer removal or disabling the shared queue ends the wait with an empty list. Direct Rust
+`Api::handle` calls always return immediately.
+
+Differences:
 
 * `/events` is always an empty list (this node keeps no event log), `/catalog` and `/torrent` are
   validated and then refused with the message the Java daemon gives when no fetcher is attached.

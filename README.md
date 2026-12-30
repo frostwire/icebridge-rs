@@ -43,10 +43,8 @@ FrostWire 7.1.x for desktop and 3.2.x for Android, byte for byte, before it chan
 - **Sans-IO core.** The protocol logic never opens a socket or reads a clock; callers feed it
   datagrams and the time, and it returns datagrams to send. One implementation then runs under any
   async runtime, inside JNI on a phone, and in deterministic tests.
-- **No polling.** The Java IceBridge makes the app poll a loopback HTTP control server every
-  300 ms, and wakes a retransmit timer every 500 ms whether or not a session exists. On a phone
-  that is a steady battery cost. Here the core is event driven and timers exist only while there
-  is something to retransmit.
+- **Event-driven delivery.** HTTP clients can use `/poll?waitMs=25000` to wait up to 25 seconds
+  for a message. The core schedules timers only while there is something to retransmit.
 - **Few dependencies,** each justified: Ed25519, SHA-2 and SHA-1, and little else.
 - **Fuzzed and vector-tested.** Every parser of untrusted bytes gets a fuzz target, and every
   module must reproduce the vectors from the Java implementation.
