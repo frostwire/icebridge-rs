@@ -30,11 +30,10 @@ jobs:
         run: |
           if [ -f fuzz/Cargo.toml ]; then cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings; fi
       - run: cargo test
-      - name: DHT rendezvous (optional feature) lint, network test and examples
+      - name: Lint and run the relay without the DHT (a default feature)
         run: |
-          cargo clippy --all-targets --features dht -- -D warnings
-          cargo test --features dht --test test_dht
-          cargo test --features dht --doc dht
+          cargo clippy --all-targets --no-default-features -- -D warnings
+          cargo test --no-default-features --test test_miner_and_binary
       - name: Doc tests and docs build (warnings are errors)
         run: |
           cargo test --doc

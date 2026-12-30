@@ -548,6 +548,37 @@ fn test_binary_rejects_invalid_bits_bind_and_difficulty_values() {
     assert!(!out.exists(), "invalid --bits must not create output file");
 }
 
+/// The DHT is on unless told otherwise, and the relay says why when it cannot use it.
+#[test]
+fn test_the_relay_uses_the_dht_unless_told_otherwise() {
+    let dir = std::env::temp_dir().join(format!("icebridge-dht-flags-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let seed = dir.join("id.seed");
+    std::fs::write(&seed, "07".repeat(32)).expect("write");
+    for (flags, status, says) in [
+        (vec![], 0, Some("dht: off, since")),
+        (vec!["--no-dht"], 0, None),
+        (vec!["--no-dht", "--bootstrap"], 2, None),
+    ] {
+        let output = Command::new(BIN)
+            .args(["run", "--bind", "127.0.0.1:0", "--seed"])
+            .arg(&seed)
+            .args(&flags)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{flags:?}: {stderr}");
+        assert_eq!(
+            stderr.contains("dht: "),
+            says.is_some(),
+            "{flags:?}: {stderr}"
+        );
+        assert!(stderr.contains(says.unwrap_or("")), "{flags:?}: {stderr}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Every relay flag in the operator guide appears in the binary's usage text.
 #[test]
 fn test_relay_guide_flags_appear_in_usage() {

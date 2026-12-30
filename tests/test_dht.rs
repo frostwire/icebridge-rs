@@ -1,5 +1,5 @@
 //! Rendezvous on a private DHT of a few nodes on loopback: announce, find, and publish and
-//! fetch an identity record. Only built with `--features dht`.
+//! fetch an identity record. Not built without the feature `dht`.
 #![cfg(feature = "dht")]
 
 use icebridge::dht::DhtSettings;

@@ -30,6 +30,8 @@ pub mod bip39;
 pub mod control;
 #[cfg(feature = "dht")]
 pub mod dht;
+#[cfg(feature = "dht")]
+pub mod discovery;
 pub mod host;
 pub mod hostcache;
 pub mod identity;

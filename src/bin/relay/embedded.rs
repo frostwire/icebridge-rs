@@ -38,12 +38,8 @@ pub(super) fn start(args: &[String]) -> Result<(), Failure> {
             "--identity-file" => identity = value,
             "--auth-tokens-file" => tokens = value,
             "--role" => {
-                role = match value.to_ascii_uppercase().as_str() {
-                    "FORWARDER" => Role::Forwarder,
-                    "CLIENT" => Role::Client,
-                    "BOTH" => Role::Both,
-                    _ => return Err(Failure::Usage("--role must be CLIENT, FORWARDER or BOTH")),
-                }
+                role = Role::from_name(&value.to_ascii_uppercase())
+                    .ok_or(Failure::Usage("--role must be CLIENT, FORWARDER or BOTH"))?;
             }
             "--parent-pid" => {
                 parent_pid = Some(
@@ -77,5 +73,6 @@ pub(super) fn start(args: &[String]) -> Result<(), Failure> {
         ignore_stdin: true,
         embedded: true,
         shared: relay != 0 && role != Role::Client,
+        discovery: None,
     })
 }

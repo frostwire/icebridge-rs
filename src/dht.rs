@@ -330,12 +330,17 @@ impl Rendezvous {
         (record.ed25519_pub == *public).then_some(record)
     }
 
+    /// Stop the DHT and end the operations in flight, from any thread.
+    pub(crate) fn stop(&self) {
+        self.handle.shutdown();
+    }
+
     /// Stop the DHT.
     ///
     /// ```
     /// icebridge::dht::Rendezvous::bind("127.0.0.1:0".parse().unwrap()).unwrap().shutdown();
     /// ```
     pub fn shutdown(self) {
-        self.handle.shutdown();
+        self.stop();
     }
 }

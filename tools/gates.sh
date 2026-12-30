@@ -14,10 +14,9 @@ fi
 cargo test
 # dependency policy (deny.toml); skipped when cargo-deny is not installed (CI always runs it)
 if command -v cargo-deny >/dev/null 2>&1; then cargo deny --locked check; else echo "gates: cargo-deny not installed, skipping (cargo install cargo-deny)"; fi
-# the DHT rendezvous is an optional feature: lint it, run its network test and its examples
-cargo clippy --all-targets --features dht -- -D warnings
-cargo test --features dht --test test_dht
-cargo test --features dht --doc dht
+# the DHT is on by default: the crate and the relay must build and run without it too
+cargo clippy --all-targets --no-default-features -- -D warnings
+cargo test --no-default-features --test test_miner_and_binary
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 python3 -m unittest discover -s tests/tools
 # Coverage is measured once there is code to measure (more than the crate root).

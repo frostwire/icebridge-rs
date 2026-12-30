@@ -35,7 +35,7 @@ on every push and nightly:
 | FrostWire's own `IceBridgeClient` drives the Rust node's control API: `/health`, `rudpPort` from `/metrics`, a signed `/register` (proof of work and clock checked), `/route`, `/lookup`, `/send` through the node to a second Rust node, `/consumer`, and `/poll` collecting a message relayed to the registered local endpoint | passes |
 | Karma | not an IBP1 protocol: it travels on the DHT and Bitcoin header anchors (see ROADMAP) |
 | Identity records (versions 1 to 4), BIP39 seed phrases, `identity.dat` (JDK and BouncyCastle X25519 encodings), LAN beacon, host cache file, DHT topic names | Java vectors, every case Java accepts or refuses |
-| DHT rendezvous (BEP 5 announce and lookup, BEP 44 identity records) over `frostwire-dht` | private DHT of six Rust nodes on loopback only; not against libtorrent's DHT, not against the public DHT |
+| DHT rendezvous (BEP 5 announce and lookup, BEP 44 identity records) over `frostwire-dht` | private DHT of Rust nodes on loopback in CI. Public DHT by hand on 2026-12-30: relays announced, an independent node found them and read their records, and each relay completed handshakes with nodes it found. A handshake with a relay at its announced address, from another network, is not tested |
 | Android (JNI) and desktop in-process use | not implemented (see ROADMAP) |
 
 ## Differences and discoveries

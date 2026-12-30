@@ -266,21 +266,7 @@ fn percent_decode(text: &str) -> String {
 
 /// The role named by a JSON string; `None` when absent or not one of the three names.
 fn role_of(v: Option<&Value>) -> Option<Role> {
-    match v?.as_str()? {
-        "FORWARDER" => Some(Role::Forwarder),
-        "CLIENT" => Some(Role::Client),
-        "BOTH" => Some(Role::Both),
-        _ => None,
-    }
-}
-
-/// The wire name of a role.
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Forwarder => "FORWARDER",
-        Role::Client => "CLIENT",
-        Role::Both => "BOTH",
-    }
+    Role::from_name(v?.as_str()?)
 }
 
 /// A number member the way Gson reads an `int` or `long` field: a number, or a string holding
@@ -518,7 +504,7 @@ impl<B: Backend> Api<B> {
             "{}:{pub_s}|{}:{host}|{port}|{}|{timestamp}",
             super::app::utf16_len(pub_s),
             super::app::utf16_len(host),
-            role.map_or("null", role_name)
+            role.map_or("null", Role::name)
         );
         if let Some(v) = version
             .map(|v| v.trim_matches(|c: char| c <= ' '))
@@ -720,7 +706,7 @@ impl<B: Backend> Api<B> {
                         ("pub".to_string(), Value::Str(encode_url(&p.public))),
                         ("host".into(), Value::Str(p.host.clone())),
                         ("rudpPort".into(), Value::Int(i64::from(p.rudp_port))),
-                        ("role".into(), Value::Str(role_name(p.role).into())),
+                        ("role".into(), Value::Str(p.role.name().into())),
                         (
                             "lastSeenMs".into(),
                             Value::Int(i64::try_from(p.last_seen_ms).unwrap_or(i64::MAX)),

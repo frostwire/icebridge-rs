@@ -31,6 +31,37 @@ pub enum Role {
     Both,
 }
 
+impl Role {
+    /// The name of the role in records, on the control API and on the command line.
+    ///
+    /// ```
+    /// use icebridge::registry::Role;
+    /// assert_eq!(Role::Forwarder.name(), "FORWARDER");
+    /// ```
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Forwarder => "FORWARDER",
+            Self::Client => "CLIENT",
+            Self::Both => "BOTH",
+        }
+    }
+
+    /// The role with exactly this name.
+    ///
+    /// ```
+    /// use icebridge::registry::Role;
+    /// assert_eq!(Role::from_name("BOTH"), Some(Role::Both));
+    /// assert_eq!(Role::from_name("both"), None);
+    /// ```
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Forwarder, Self::Client, Self::Both]
+            .into_iter()
+            .find(|role| role.name() == name)
+    }
+}
+
 /// A known peer.
 ///
 /// ```

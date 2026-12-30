@@ -41,15 +41,15 @@ success immediately. File alignment affects these deltas. See the
 |---|---|
 | `serde_json` | Tests read the conformance vectors in `spec/vectors`. Not linked into the library. |
 
-## Optional features
+## Features
 
 | Crate | Feature | Why | Cost |
 |---|---|---|---|
-| `frostwire-dht` 0.2 (crates.io, with its `tokio-driver`) | `dht` | The Mainline DHT (BEP 5 announce and lookup, BEP 44 mutable items) for rendezvous and identity records, ported from libtorrent and maintained by the same team. Published on crates.io; no git or path dependency remains. | Pulls `tokio`, `thiserror`, `crc32c`, `curve25519-dalek`; only when the feature is on |
+| `frostwire-dht` 0.3 (crates.io, with its `tokio-driver`) | `dht` | The Mainline DHT (BEP 5 announce and lookup, BEP 44 mutable items) for rendezvous and identity records, ported from libtorrent and maintained by the same team. Published on crates.io; no git or path dependency remains. | Pulls `tokio`, `thiserror`, `crc32c`, `curve25519-dalek`; only when the feature is on |
 | `tokio` 1 (`rt`, `rt-multi-thread`, `time`) | `dht` | The DHT driver is async; `dht::Rendezvous` owns a runtime so the rest of the crate stays synchronous | Only when the feature is on |
 
-The library without features links no async runtime. Add `--features dht` to build the
-rendezvous module.
+`dht` is a default feature, since a relay without it meets nobody. With
+`default-features = false` the library links no async runtime.
 
 ## Policy
 

@@ -25,8 +25,9 @@ fuzz target has run clean, every public item has a documented example, and the C
 6. **Discovery (done).** Identity records (versions 1 to 4), BIP39 seed phrases and `identity.dat` against
    Java vectors; the host cache file, the LAN beacon codec and runner, and the DHT topics against
    Java; DHT rendezvous (BEP 5 announce and lookup, BEP 44 identity records) over
-   [`frostwire-dht`](https://github.com/frostwire/frostwire-dht) behind the `dht` feature, tested on
-   a private DHT of six nodes. Not tested live against libtorrent's DHT or the public network.
+   [`frostwire-dht`](https://github.com/frostwire/frostwire-dht) behind the default `dht` feature, tested on
+   a private DHT, and by hand on the public one (see INTEROP.md). `discovery` runs it beside a node
+   and `icebridge-relay run` uses it unless `--no-dht`.
 7. **Interop (transport done, see docs/INTEROP.md).** A Rust node and a Java node exchanging searches in both directions.
 8. **Control surface (done).** The Java daemon's HTTP/JSON control API on loopback, driven by
    FrostWire's own `IceBridgeClient` in the interop tests; `icebridge-relay run --control`.

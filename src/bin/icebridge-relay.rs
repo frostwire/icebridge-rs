@@ -3,12 +3,17 @@
 //! ```text
 //! icebridge-relay mine --bits 20 --out identity.seed
 //! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 [--relay-profile] [--log-messages] [--ignore-stdin]
-//!                     [--control 127.0.0.1:6891 --tokens tokens.txt [--control-public]]
+//!                     [--no-dht | --bootstrap] [--control 127.0.0.1:6891 --tokens tokens.txt [--control-public]]
 //! ```
 //!
 //! The identity file holds the 32-byte Ed25519 seed as 64 hex characters. `run` prints
 //! `READY <public key hex> <port>` on stdout once the socket is bound, then runs until stdin closes.
 //! With `--ignore-stdin` it runs until terminated. Use `--log-messages` to log deliveries to stderr.
+//!
+//! The node announces itself as a relay on the BitTorrent DHT, publishes its signed identity
+//! record, looks for other nodes and dials them. What it finds goes to stderr. `--no-dht` turns
+//! that off. `--bootstrap` announces it as a first contact for new nodes too: only for a server
+//! that anyone can reach.
 //!
 //! With `--control ADDR` the node also serves the control API of `icebridge::control` (the one
 //! FrostWire's Java daemon serves) and keeps received messages for `GET /poll`. The bearer tokens
@@ -16,6 +21,8 @@
 //! is generated, appended and printed as `TOKEN <hex>`. The API binds loopback only unless
 //! `--control-public` says otherwise. `CONTROL <addr>` is printed once it listens.
 
+#[path = "relay/discover.rs"]
+mod discover;
 #[path = "relay/embedded.rs"]
 mod embedded;
 #[path = "relay/files.rs"]
@@ -123,7 +130,7 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
     let seed = flag(args, "--seed")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| unhex_seed(&t))
-        .ok_or(Failure::Usage("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--ignore-stdin] [--control ADDR [--tokens FILE] [--control-public]]"))?;
+        .ok_or(Failure::Usage("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--ignore-stdin] [--no-dht | --bootstrap] [--control ADDR [--tokens FILE] [--control-public]]"))?;
     let bind: SocketAddr =
         match flag_value(args, "--bind", "--bind needs an address like 0.0.0.0:6889")? {
             None => ([0, 0, 0, 0], 6889).into(),
@@ -178,6 +185,7 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
         ignore_stdin: args.iter().any(|a| a == "--ignore-stdin"),
         embedded: false,
         shared: true,
+        discovery: discover::requested(args)?,
     })
 }
 
@@ -203,6 +211,8 @@ struct Settings {
     embedded: bool,
     /// An application owns unaddressed polls.
     shared: bool,
+    /// Meet other nodes on the DHT.
+    discovery: Option<discover::Request>,
 }
 
 /// Bind the node and control API, announce readiness, then own both guards.
@@ -218,6 +228,7 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         ignore_stdin,
         embedded,
         shared,
+        discovery,
     } = settings;
     let queue = Arc::new(InboundQueue::new());
     queue.set_shared_enabled(shared);
@@ -227,6 +238,7 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         Box::new(AcceptAll)
     };
     let difficulty = cfg.identity_difficulty;
+    let seed = identity.seed();
     let h = Arc::new(
         spawn(identity, cfg, bind, Logger { verbose, inner })
             .map_err(|e| Failure::Runtime(format!("cannot start: {e}")))?,
@@ -235,8 +247,10 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         println!("READY {} {}", hex(h.public()), h.local_addr().port());
     }
     eprintln!("icebridge-relay {}. {SUPPORT}", env!("CARGO_PKG_VERSION"));
-    // The control API lives as long as this guard.
-    let _control = match control_addr {
+    let discovery = discovery
+        .map(|request| request.start(Arc::clone(&h), &seed))
+        .transpose()?;
+    let control = match control_addr {
         None => None,
         Some(addr) => {
             let tokens = Arc::new(Tokens::from_file(tokens));
@@ -278,6 +292,8 @@ fn serve(settings: Settings) -> Result<(), Failure> {
             Some(server)
         }
     };
+    // The control API and discovery live as long as this.
+    let services = (control, discovery);
     if ignore_stdin {
         // park can wake spuriously. Only process termination stops a service.
         loop {
@@ -291,7 +307,7 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         "packets in {} out {} bytes in {} out {}",
         m.packets_in, m.packets_out, m.bytes_in, m.bytes_out
     );
-    drop(_control);
+    drop(services);
     if let Ok(handle) = Arc::try_unwrap(h) {
         handle.shutdown();
     }

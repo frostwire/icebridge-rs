@@ -26,7 +26,7 @@ are in [`docs/PERFORMANCE.md`](https://github.com/frostwire/icebridge-rs/blob/ma
 | `app` | search, catalog browse, torrent metadata and keyword digests (JSON and signatures as Gson writes them), the peer directory, and a service that serves and issues them |
 | `control` | the HTTP/JSON control API of the Java daemon, token protected, on loopback |
 | `identity`, `identity_record`, `identity_file`, `bip39` | keys, signed identity records, FrostWire's `identity.dat`, 24-word seed phrases |
-| `lan`, `hostcache`, `rendezvous`, `dht` (feature) | LAN beacon, host cache file, DHT topics, and rendezvous on the Mainline DHT |
+| `lan`, `hostcache`, `rendezvous`, `dht` and `discovery` (default feature `dht`) | LAN beacon, host cache file, DHT topics, rendezvous on the Mainline DHT, and the loop that meets other nodes there |
 
 ## Run a relay
 
@@ -41,8 +41,20 @@ icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 --relay-profile
 ```
 
 Allow inbound UDP 6889 through the host and provider firewalls. Give peers your server’s
-public address plus the key and port printed as `READY <key> <port>`. This binary
-does not announce itself on the DHT. Press Ctrl-D to stop the foreground relay.
+public address plus the key and port printed as `READY <key> <port>`. Press Ctrl-D to stop
+the foreground relay.
+
+### Be found, and find others
+
+From version 0.0.6 on the relay meets other nodes on the public BitTorrent DHT. It announces its
+public address and UDP port as a relay and publishes its signed identity record, which anyone can
+read. It looks for other nodes, dials up to 64 new ones, pauses for a minute and starts again.
+Most addresses it finds are old or behind a router and never answer. Lines that start with
+`dht:` on stderr tell what happened.
+
+Add `--bootstrap` only on a server that anyone can reach, since new nodes dial those first.
+`--no-dht` turns all of this off: the relay then knows only who calls it. So does a `--bind`
+address that is loopback or IPv6.
 
 For systemd, use `--ignore-stdin` to run until terminated even with stdin closed.
 It needs version 0.0.5 or later.
@@ -143,7 +155,7 @@ MIT. See [LICENSE](LICENSE).
 
 ## Attribution
 
-The optional `dht` feature builds on [frostwire-dht](https://github.com/frostwire/frostwire-dht)
+The default `dht` feature builds on [frostwire-dht](https://github.com/frostwire/frostwire-dht)
 (BSD-3-Clause), a Rust port of the Kademlia DHT of [libtorrent](https://github.com/arvidn/libtorrent)
 (BSD-3-Clause, Copyright (c) 2003-2022 Arvid Norberg and contributors). See [NOTICE](NOTICE).
 Documentation: [docs.frostwire.com/icebridge](https://docs.frostwire.com/icebridge/latest/).

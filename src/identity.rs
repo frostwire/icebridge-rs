@@ -60,6 +60,20 @@ impl Identity {
         &self.public
     }
 
+    /// The X25519 public key that belongs to this Ed25519 key (the same point on the Montgomery
+    /// curve, RFC 7748 section 4.1). An identity record needs one. FrostWire keeps a
+    /// separate random X25519 key in `identity.dat`; a bare seed has only this.
+    ///
+    /// ```
+    /// use icebridge::identity::Identity;
+    /// let id = Identity::from_seed(&[7; 32]);
+    /// assert_ne!(&id.x25519_public(), id.public());
+    /// ```
+    #[must_use]
+    pub fn x25519_public(&self) -> [u8; 32] {
+        self.key.verifying_key().to_montgomery().to_bytes()
+    }
+
     /// The 32-byte seed the key was derived from. Treat it as a secret: it is the identity (the
     /// seed phrase is these bytes in words).
     ///

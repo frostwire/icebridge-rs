@@ -43,12 +43,12 @@ socket2 = { version = "0.6", features = ["all"] }
 sha2 = "0.11"
 
 # Rendezvous on the BitTorrent DHT (feature `dht`): the sans-IO Mainline DHT of frostwire-dht with its tokio
-# driver. Off by default; the node itself needs neither tokio nor the DHT.
+# driver. On by default, since a relay without it meets nobody; the node itself needs neither.
 frostwire-dht = { version = "0.3.0", features = ["tokio-driver"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time"], optional = true }
 
 [features]
-default = []
+default = ["dht"]
 dht = ["dep:frostwire-dht", "dep:tokio"]
 
 [dev-dependencies]
