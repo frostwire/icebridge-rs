@@ -63,3 +63,13 @@ lto = "thin"
 [[bench]]
 name = "hot_paths"
 harness = false
+
+# Blocking parent lifetime notifications for the desktop relay.
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["event"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["event", "process", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.29", features = ["kernel"] }

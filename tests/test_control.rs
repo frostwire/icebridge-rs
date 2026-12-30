@@ -277,7 +277,7 @@ fn test_register_checks_signature_proof_of_work_and_clock() {
             )
             .1
         ),
-        "invalid base64"
+        "invalid base64: Illegal base64 character 21"
     );
     let short = encode_url(&[1; 31]);
     assert_eq!(
@@ -379,7 +379,10 @@ fn test_route_lookup_and_probe() {
     for (b, want) in [
         (String::new(), "pub and host are required"),
         (r#"{"pub":"x"}"#.into(), "pub and host are required"),
-        (r#"{"pub":"!!","host":"h"}"#.into(), "invalid base64"),
+        (
+            r#"{"pub":"!!","host":"h"}"#.into(),
+            "invalid base64: Illegal base64 character 21",
+        ),
         (
             format!(
                 r#"{{"pub":"{}","host":"h","rudpPort":6889}}"#,
@@ -414,9 +417,9 @@ fn test_route_lookup_and_probe() {
         Some(pub_b64(1).as_str())
     );
     assert_eq!(list[0].get("role").and_then(Value::as_str), Some("BOTH"));
-    assert!(
-        list[0].get("icebridgeVersion").is_none(),
-        "an empty version is omitted"
+    assert_eq!(
+        list[0].get("icebridgeVersion").and_then(Value::as_str),
+        Some("")
     );
     let all = call(&api, "GET", "/lookup", "").1;
     assert_eq!(
@@ -519,7 +522,7 @@ fn test_send_wraps_the_payload_in_an_ibp1_envelope() {
         ),
         (
             format!(r#"{{"targetPub":"!!","payload":"{payload}"}}"#),
-            "invalid base64",
+            "invalid base64: Illegal base64 character 21",
         ),
         (
             format!(
@@ -700,8 +703,8 @@ fn test_metrics_events_and_the_unattached_fetchers() {
     );
     assert_eq!(
         call(&api, "GET", "/lookup?count=%zz", "").0,
-        200,
-        "a bad escape stays as it is"
+        400,
+        "Netty rejects malformed query escapes"
     );
 }
 
@@ -1233,11 +1236,11 @@ fn test_the_runtime_backend_and_queue_app_cover_the_node_surface() {
     assert!(queue.register_consumer(&[5; 32]));
     assert!(app.deliver_local(&[5; 32], &[2; 32], b"IBP1\0\x02mine"));
     assert!(
-        app.deliver_local(&[6; 32], &[2; 32], b"IBP1\0\x02shared"),
-        "a stranger's goes to the shared queue"
+        !app.deliver_local(&[6; 32], &[2; 32], b"IBP1\0\x02shared"),
+        "unregistered local targets cannot consume the shared queue"
     );
     assert_eq!(queue.poll(Some(&[5; 32]), 10).len(), 1);
-    assert_eq!(queue.poll(None, 10).len(), 2);
+    assert_eq!(queue.poll(None, 10).len(), 1);
 }
 
 /// At most one leading blank line before a request is tolerated; two or more (including a 32 KiB
@@ -1502,4 +1505,123 @@ fn test_http_write_timeout_releases_stalled_reader() {
     );
     assert!(health.starts_with("HTTP/1.1 200 OK"), "{health:?}");
     drop(stalled);
+}
+
+#[test]
+fn java_control_errors_and_query_decoding() {
+    let (api, _, _) = api(0);
+    assert_eq!(api.handle("GET", "/%zz", None, b"").0, 400);
+    for (path, body, error) in [
+        ("/events?q=%a", "", "invalid request"),
+        ("/poll?pub=%", "", "invalid request"),
+        (
+            "/consumer",
+            r#"{"pub":"AQ","enabled":true}"#,
+            "invalid identity, capacity, or pending work",
+        ),
+        (
+            "/probe",
+            r#"{"host":"localhost","port":"bad"}"#,
+            "invalid request",
+        ),
+        (
+            "/route",
+            r#"{"pub":"!!","host":"x"}"#,
+            "invalid base64: Illegal base64 character 21",
+        ),
+    ] {
+        let (code, v) = call(
+            &api,
+            if body.is_empty() { "GET" } else { "POST" },
+            path,
+            body,
+        );
+        assert_eq!(code, 400);
+        assert_eq!(error_of(&v), error);
+    }
+}
+
+#[test]
+fn events_filter_order_and_capacity() {
+    let (api, _, _) = api(0);
+    let events = |query: &str| {
+        data_of(&call(&api, "GET", &format!("/events?{query}"), "").1)
+            .as_arr()
+            .unwrap()
+            .to_vec()
+    };
+    let route = |i| {
+        let body = format!(
+            r#"{{"pub":"{}","host":"localhost","rudpPort":1}}"#,
+            pub_b64(i)
+        );
+        assert_eq!(call(&api, "POST", "/route", &body).0, 200);
+    };
+    route(1);
+    route(2);
+    let e = events("level=info&category=invalid,REGISTRY&q=ROUT");
+    assert_eq!(e.len(), 2);
+    assert_eq!(
+        e[0].get("peerPub").unwrap().as_str(),
+        Some(pub_b64(2).as_str())
+    );
+    let stamp = e[0].get("timestampMs").unwrap().as_i64().unwrap();
+    assert_eq!(events(&format!("since={stamp}&limit=0")), e[..1]);
+    assert!(events(&format!("since={}", stamp + 1)).is_empty());
+    assert_eq!(events("category=bad&level=bad&peer=aqeb").len(), 1);
+    assert!(events("category=peer").is_empty());
+    assert!(events("level=warn").is_empty());
+    call(&api, "POST", "/send", "{}");
+    assert_eq!(events("level=warn").len(), 1);
+    for _ in 0..5000 {
+        route(3);
+    }
+    assert!(events("peer=aqeb").is_empty());
+    assert_eq!(events("").len(), 100);
+    assert_eq!(events("limit=1234").len(), 1000);
+}
+
+#[test]
+fn local_delivery_requires_a_registered_target() {
+    use icebridge::runtime::App;
+    let mut app = QueueApp::new(Arc::new(InboundQueue::new()));
+    assert!(!app.deliver_local(&[1; 32], &[2; 32], b"data"));
+}
+
+#[test]
+fn http_uses_first_token_and_checks_auth_before_body_limit() {
+    let (api, _, _) = api(0);
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    for headers in [
+        "X-IceBridge-Token: bad\r\nX-IceBridge-Token: tok",
+        "Content-Length: 70000",
+    ] {
+        assert!(http(
+            server.local_addr(),
+            &format!("POST /send HTTP/1.0\r\n{headers}\r\n\r\n")
+        )
+        .starts_with("HTTP/1.1 401"));
+    }
+}
+
+#[test]
+fn java_lookup_includes_version_and_route_registration() {
+    let (api, _, _) = api(0);
+    let body = format!(
+        r#"{{"pub":"{}","host":"127.0.0.1","rudpPort":1}}"#,
+        pub_b64(1)
+    );
+    call(&api, "POST", "/route", &body);
+    let v = call(&api, "GET", "/lookup", "").1;
+    assert_eq!(
+        data_of(&v).as_arr().unwrap()[0]
+            .get("icebridgeVersion")
+            .and_then(Value::as_str),
+        Some("")
+    );
+    let v = call(&api, "GET", "/metrics", "").1;
+    assert_eq!(
+        data_of(&v).get("registrations").and_then(Value::as_i64),
+        Some(1)
+    );
 }

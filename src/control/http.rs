@@ -570,7 +570,7 @@ fn serve<B: Backend>(
             };
             let value = value.trim();
             match name.trim().to_ascii_lowercase().as_str() {
-                "x-icebridge-token" => token = Some(value.to_string()),
+                "x-icebridge-token" if token.is_none() => token = Some(value.to_string()),
                 "content-length" => match value.parse() {
                     Ok(n) => length = n,
                     Err(_) => {
@@ -600,13 +600,9 @@ fn serve<B: Backend>(
             }
         }
         if length > MAX_BODY_BYTES {
-            return respond(
-                stream,
-                413,
-                &super::error_json("request body too large"),
-                false,
-                timeouts.write,
-            );
+            if let Err((status, json)) = api.authorize(target, token.as_deref(), length) {
+                return respond(stream, status, &json, false, timeouts.write);
+            }
         }
         let body = if length == 0 {
             Vec::new()

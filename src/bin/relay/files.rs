@@ -1,0 +1,191 @@
+//! Private file publication for standalone seeds and desktop identities.
+use super::{flag_value, hex, Failure};
+use icebridge::{identity::Identity, identity_file::IdentityFile, miner::mine};
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
+
+/// Create a brand-new file with owner-only permissions (`0o600` on Unix); fails if it exists.
+fn open_new_secret(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Check that `path` does not already exist (including as a symlink) and that its parent
+/// directory exists, before spending CPU mining.
+fn preflight_seed_path(path: &Path) -> Result<(), Failure> {
+    let raw = path.to_string_lossy();
+    if path.file_name().is_none() || raw.ends_with('/') || raw.ends_with('\\') {
+        return Err(Failure::Runtime(format!(
+            "cannot write {}: invalid output path",
+            path.display()
+        )));
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(Failure::Runtime(format!(
+            "refusing to overwrite existing file: {}",
+            path.display()
+        )));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(Failure::Runtime(format!(
+            "cannot write {}: parent directory does not exist",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Write `content` to a new file at `path` with mode `0o600` (on Unix) without overwriting an
+/// existing file and without leaving a partial file behind on failure.
+fn publish(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = parent.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        hex(&nonce)
+    ));
+
+    let mut file = open_new_secret(&tmp)?;
+    if let Err(e) = file.write_all(content).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(file);
+
+    // `hard_link` atomically publishes the complete 0o600 file and fails with AlreadyExists if
+    // `path` (including a symlink) appeared while we were mining.
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(()),
+        // No hard links here (FAT answers EPERM on Linux, ENOTSUP on macOS): write in place, still
+        // only if the file is new, rather than lose the mined key.
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            let mut file = open_new_secret(path)?;
+            if let Err(we) = file.write_all(content).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                return Err(we);
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `mine --bits N --out FILE`: mine an identity and write its seed.
+pub(super) fn mine_command(args: &[String]) -> Result<(), Failure> {
+    let bits: u32 = match flag_value(args, "--bits", "--bits needs a non-negative integer")? {
+        None => 20,
+        Some(v) => v
+            .parse()
+            .map_err(|_| Failure::Usage("--bits needs a non-negative integer"))?,
+    };
+    let out = flag_value(
+        args,
+        "--out",
+        "usage: icebridge-relay mine --bits N --out FILE",
+    )?
+    .ok_or(Failure::Usage(
+        "usage: icebridge-relay mine --bits N --out FILE",
+    ))?;
+    let out_path = Path::new(&out);
+    preflight_seed_path(out_path)?;
+    let seed = fresh_seed(bits)?;
+    publish(out_path, format!("{}\n", hex(&seed)).as_bytes())
+        .map_err(|e| Failure::Runtime(format!("cannot write {out}: {e}")))?;
+    println!("{}", hex(Identity::from_seed(&seed).public()));
+    Ok(())
+}
+
+/// Random starting point shared by both identity formats.
+fn fresh_seed(bits: u32) -> Result<[u8; 32], Failure> {
+    let mut start = [0u8; 32];
+    getrandom::fill(&mut start).map_err(|e| Failure::Runtime(format!("no OS randomness: {e}")))?;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let seed = mine(bits, threads, &start)
+        .ok_or_else(|| Failure::Runtime(format!("cannot mine {bits} bits")))?;
+    Ok(seed)
+}
+
+/// Never fall back to mining on a read or decode error.
+pub(super) fn load_identity(path: &Path) -> Result<Identity, Failure> {
+    let failure =
+        |e: std::io::Error| Failure::Runtime(format!("cannot load or create identity: {e}"));
+    let placeholder = match std::fs::File::open(path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            // The longest supported Java encoding is 235 bytes. Detect trailing bytes too.
+            file.take(236).read_to_end(&mut bytes).map_err(failure)?;
+            if !bytes.is_empty() {
+                return IdentityFile::decode(&bytes)
+                    .map(|f| f.identity())
+                    .ok_or_else(|| Failure::Runtime("invalid identity file".into()));
+            }
+            // Java reserves a new identity with an empty file. Never truncate a concurrent writer.
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .append(true)
+                .open(path)
+                .map_err(failure)?;
+            file.try_lock()
+                .map_err(|_| Failure::Runtime("identity file is busy".into()))?;
+            Some(file)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(failure)?;
+            }
+            preflight_seed_path(path)?;
+            None
+        }
+        Err(e) => return Err(failure(e)),
+    };
+    eprintln!("Mining first-run IceBridge identity");
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret).map_err(|e| Failure::Runtime(e.to_string()))?;
+    let keys = IdentityFile::new(fresh_seed(20)?, secret);
+    let bytes = keys.encode();
+    if let Some(mut file) = placeholder {
+        if file.metadata().map_err(failure)?.len() != 0 {
+            return Err(Failure::Runtime("identity changed while mining".into()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(failure)?;
+        }
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(failure)?;
+    } else {
+        publish(path, &bytes).map_err(failure)?;
+    }
+    Ok(keys.identity())
+}

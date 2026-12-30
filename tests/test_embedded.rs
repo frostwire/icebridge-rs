@@ -1,0 +1,300 @@
+//! Desktop child process contract, including Java's saved identity and consumer queue.
+mod common;
+use common::vectors::{list, load, s, unhex};
+use icebridge::{b64::encode_url, identity_file::IdentityFile};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_icebridge-relay");
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("icebridge-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+    fn saved(&self) -> Vec<u8> {
+        let v = load("identity_record.json");
+        let file = list(&v, "files")
+            .iter()
+            .find(|c| s(c, "name").starts_with("saved by Java"))
+            .unwrap();
+        let bytes = unhex(s(file, "file"));
+        fs::write(self.0.join("identity.dat"), &bytes).unwrap();
+        bytes
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+struct Running(Child);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn command(role: &str) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.args([
+        "embedded",
+        "--rudp-port",
+        "0",
+        "--relay-port",
+        "0",
+        "--control-http-port",
+        "0",
+        "--host",
+        "127.0.0.1",
+        "--role",
+        role,
+        "--identity-file",
+        "identity.dat",
+        "--auth-tokens-file",
+        "tokens",
+        "--no-dht",
+        "--parent-pid",
+        &std::process::id().to_string(),
+    ])
+    .stdin(Stdio::null());
+    cmd
+}
+fn port(line: &str) -> u16 {
+    line.trim()
+        .strip_prefix("ICEBRIDGE_CONTROL_PORT=")
+        .expect("announcement")
+        .parse()
+        .unwrap()
+}
+fn launch(dir: &Fixture, role: &str) -> (Running, u16) {
+    let mut proc = Running(
+        command(role)
+            .current_dir(&dir.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(proc.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    (proc, port(&line))
+}
+fn request(port: u16, path: &str, body: Value, auth: bool, status: u16) -> Value {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let (method, text) = if body.is_null() {
+        ("GET", String::new())
+    } else {
+        ("POST", body.to_string())
+    };
+    let header = if auth {
+        "X-IceBridge-Token: fixture\r\n"
+    } else {
+        ""
+    };
+    write!(
+        stream,
+        "{method} {path} HTTP/1.0\r\n{header}Content-Length: {}\r\n\r\n{text}",
+        text.len()
+    )
+    .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
+    let v: Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(v["ok"], status == 200);
+    v["data"].clone()
+}
+
+#[test]
+fn java_identity_consumer_and_tokens() {
+    let dir = Fixture::new("consumer");
+    let bytes = dir.saved();
+    let key = encode_url(IdentityFile::decode(&bytes).unwrap().identity().public());
+    let (_child, p) = launch(&dir, "client");
+    assert_eq!(request(p, "/health", Value::Null, false, 200), "ok");
+    request(p, "/metrics", Value::Null, true, 401);
+    assert!(!dir.0.join("tokens").exists());
+    fs::write(dir.0.join("tokens"), "# fixture\nfixture\n").unwrap();
+    let metrics = request(p, "/metrics", Value::Null, true, 200);
+    assert!(metrics["rudpPort"].as_u64().unwrap() > 0);
+    assert_eq!(metrics["rudpBytesIn"], 0);
+    assert_eq!(metrics["rudpBytesOut"], 0);
+    let msg = json!({"targetPub":key,"payload":"aGk","protocolId":1});
+    request(p, "/send", msg.clone(), true, 400);
+    request(p, "/consumer", json!({"pub":key,"enabled":true}), true, 200);
+    assert_eq!(request(p, "/send", msg, true, 200), "queued");
+    assert_eq!(request(p, "/poll", Value::Null, true, 200), json!([]));
+    let batch = request(p, &format!("/poll?pub={key}"), Value::Null, true, 200);
+    assert_eq!(batch[0]["sourcePub"], key);
+    assert_eq!(batch[0]["protocolId"], 1);
+    assert_eq!(batch[0]["payload"], "aGk");
+    assert!(batch[0]["receivedMs"].is_number());
+    assert!(fs::read(dir.0.join("identity.dat")).unwrap() == bytes);
+}
+
+#[test]
+fn bad_identity_is_preserved() {
+    let dir = Fixture::new("damaged");
+    fs::write(dir.0.join("identity.dat"), b"damaged").unwrap();
+    let out = command("BOTH").current_dir(&dir.0).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("identity"));
+    assert!(out.stdout.is_empty());
+    assert!(fs::read(dir.0.join("identity.dat")).unwrap() == b"damaged");
+}
+
+#[test]
+#[ignore = "mines a full 20-bit identity, run in release mode"]
+fn first_launch_mines_a_java_identity() {
+    let dir = Fixture::new("mint");
+    let (_child, _) = launch(&dir, "FORWARDER");
+    let path = dir.0.join("identity.dat");
+    let id = IdentityFile::decode(&fs::read(&path).unwrap()).unwrap();
+    assert!(icebridge::app::directory::meets_difficulty(
+        id.identity().public(),
+        20
+    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn launcher_helper() {
+    if std::env::var_os("ICEBRIDGE_TEST_LAUNCHER").is_some() {
+        let mut child = command("BOTH").spawn().unwrap();
+        let _ = child.wait();
+    }
+}
+
+#[test]
+fn killed_launcher_closes_child_stdout_and_listener() {
+    let dir = Fixture::new("launcher");
+    dir.saved();
+    let mut parent = Running(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "launcher_helper", "--nocapture"])
+            .env("ICEBRIDGE_TEST_LAUNCHER", "1")
+            .current_dir(&dir.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = parent.0.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line.contains("ICEBRIDGE_CONTROL_PORT=") {
+                tx.send(port(&line[line.find("ICEBRIDGE_CONTROL_PORT=").unwrap()..]))
+                    .unwrap();
+            }
+        }
+    });
+    let p = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("child listening");
+    request(p, "/health", Value::Null, false, 200);
+    parent.0.kill().unwrap();
+    parent.0.wait().unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(TcpStream::connect(("127.0.0.1", p)).is_err());
+}
+
+#[test]
+fn role_limits() {
+    use icebridge::{node::Config, registry::Role};
+    for (role, fanout) in [(Role::Client, 6), (Role::Both, 32), (Role::Forwarder, 32)] {
+        let cfg = Config::embedded(role);
+        assert_eq!(cfg.mesh_fanout, fanout);
+        assert_eq!(cfg.max_sessions, 1024);
+        assert_eq!(cfg.max_peers, 10000);
+        assert_eq!(cfg.max_qps_per_key, 30.0);
+    }
+}
+
+#[test]
+fn local_route_has_no_remote_sender() {
+    let dir = Fixture::new("local");
+    dir.saved();
+    fs::write(dir.0.join("tokens"), "fixture").unwrap();
+    let (_child, p) = launch(&dir, "BOTH");
+    let port = request(p, "/metrics", Value::Null, true, 200)["rudpPort"].clone();
+    let key = encode_url(&[9; 32]);
+    request(p, "/consumer", json!({"pub":key,"enabled":true}), true, 200);
+    request(
+        p,
+        "/route",
+        json!({"pub":key,"host":"127.0.0.1","rudpPort":port}),
+        true,
+        200,
+    );
+    request(
+        p,
+        "/send",
+        json!({"targetPub":key,"payload":"aGk","protocolId":null}),
+        true,
+        200,
+    );
+    let batch = request(p, &format!("/poll?pub={key}"), Value::Null, true, 200);
+    assert_eq!(batch[0]["sourcePub"], "");
+    assert_eq!(batch[0]["protocolId"], 1);
+}
+
+#[test]
+#[ignore = "mines a full 20-bit identity, run in release mode"]
+fn java_empty_placeholder() {
+    let dir = Fixture::new("placeholder");
+    fs::write(dir.0.join("identity.dat"), []).unwrap();
+    let (_child, _) = launch(&dir, "CLIENT");
+    assert!(IdentityFile::decode(&fs::read(dir.0.join("identity.dat")).unwrap()).is_some());
+}
+
+#[test]
+fn startup_errors_never_announce() {
+    let dir = Fixture::new("startup");
+    dir.saved();
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port().to_string();
+    for pair in [
+        ["--role", "bad"],
+        ["--rudp-port", "65536"],
+        ["--relay-port", "-1"],
+        ["--parent-pid", "0"],
+        ["--control-http-port", &port],
+        ["--auth-token", "example-value"],
+        ["--control-public", "yes"],
+    ] {
+        let out = command("CLIENT")
+            .current_dir(&dir.0)
+            .args(pair)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(!out.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("example-value"));
+    }
+}

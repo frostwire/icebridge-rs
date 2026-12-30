@@ -17,6 +17,24 @@ Expected first additions: an RFC 8032 Ed25519 implementation (`ed25519-dalek`), 
 (`sha1`, `sha2`), and `getrandom`. Record the `cargo bloat --release --crates` delta here when each
 lands. No async runtime, no `clap`, no `thiserror`/`anyhow` in the core.
 
+## Desktop parent lifetime
+
+The standard library waits for a child it spawned. Here the relay waits for its
+parent, including an abrupt exit while mining. Each desktop target uses one safe
+binding and one blocking wait in the binary. This keeps polling timers and native
+FFI out of the protocol implementation.
+
+| Target | Binding | Notification | Stripped relay size delta |
+|---|---|---|---:|
+| macOS arm64 | `nix` 0.31, event | kqueue EVFILT_PROC / NOTE_EXIT | +208 bytes |
+| Linux x64 | `rustix` 1, process and event | pidfd_open and indefinite poll | +5,744 bytes |
+| Windows x64 GNU | `winsafe` 0.0.29, kernel | OpenProcess with SYNCHRONIZE and WaitForSingleObject | +14,848 bytes |
+
+Measured with the same release dependencies, opt-level 3, thin LTO and stripped
+symbols, comparing the full relay with a build in which `parent::watch` returns
+success immediately. File alignment affects these deltas. See the
+[idle measurement](docs/INTEROP.md#desktop-child-process).
+
 ## Dev-dependencies
 
 | Crate | Why |

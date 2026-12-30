@@ -78,6 +78,27 @@ sudo systemctl enable icebridge
 sudo systemctl start icebridge
 ```
 
+## Launch from FrostWire Desktop
+
+The desktop launcher starts `icebridge-relay` (`icebridge-relay.exe` on Windows) as a child.
+For example, from a POSIX shell with a private token file already in place, run
+
+```sh
+icebridge-relay embedded --rudp-port 0 --relay-port 0 --control-http-port 0 \
+  --role CLIENT --host 0.0.0.0 --identity-file identity.dat --no-dht \
+  --parent-pid "$$" --auth-tokens-file icebridge-tokens.txt
+```
+
+Read one flushed line from stdout, `ICEBRIDGE_CONTROL_PORT=<port>`. Call
+`GET /health` on `127.0.0.1` at that port. Send the token in `X-IceBridge-Token`
+to `GET /metrics` to learn the bound UDP port in `data.rudpPort`. The app registers
+its consumer and handles searches. Closing stdin leaves the relay running.
+Exiting the parent stops it, even during first-run mining.
+
+Use the Java identity file here. A missing file or empty placeholder triggers mining.
+An invalid nonempty file stops startup and stays untouched. See the
+[desktop contract and event filters](docs/INTEROP.md#desktop-child-process).
+
 ## The specification
 
 The protocol is documented in the **IceBridge white paper**, in the FrostWire repository:

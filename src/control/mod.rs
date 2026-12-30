@@ -18,7 +18,7 @@
 //! | `GET /poll?count=&pub=&waitMs=` | take shared or consumer messages, waiting up to 25 seconds over HTTP |
 //! | `POST /consumer` | register or remove a client that polls with its own `pub` |
 //! | `GET /metrics` | counters (the Java field names; those this node does not measure are 0) |
-//! | `GET /events` | the event log (this node keeps none: always `[]`) |
+//! | `GET /events` | recent events, newest first |
 //! | `GET /catalog`, `GET /torrent` | validated, then refused: no fetcher is attached, as in the Java daemon |
 //!
 //! The API is built on a [`Backend`] (what the node can do) so it can be tested without sockets;
@@ -51,6 +51,7 @@
 //! # Ok::<(), &'static str>(())
 //! ```
 
+mod events;
 pub mod http;
 pub mod queue;
 pub mod runtime_backend;
@@ -167,6 +168,8 @@ pub struct Api<B: Backend> {
     queue: Arc<InboundQueue>,
     /// Leading zero bits of `SHA-1(key)` a registering identity needs.
     difficulty: u32,
+    /// Recent operations, shared by all HTTP connections.
+    events: events::Log,
     /// Requests handled.
     requests: AtomicU64,
     /// Requests that failed with a server error.
@@ -193,6 +196,33 @@ fn success_json(data: Value) -> String {
         ("data".into(), data),
     ])
     .to_json()
+}
+
+/// Netty rejects incomplete and non-hexadecimal URI escapes.
+fn malformed(text: &str) -> bool {
+    text.match_indices('%').any(|(i, _)| {
+        !text
+            .as_bytes()
+            .get(i + 1..i + 3)
+            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    })
+}
+
+/// Mirror the URL decoder diagnostics returned by ControlHandler.
+fn base64_error(text: &str) -> Outcome {
+    let reason = if text.len() == 1 {
+        "Input byte[] should at least have 2 bytes for base64 bytes".into()
+    } else if let Some(b) = text
+        .bytes()
+        .find(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'-' | b'_' | b'='))
+    {
+        format!("Illegal base64 character {b:x}")
+    } else if text.contains('=') {
+        "Input byte array has wrong 4-byte ending unit".into()
+    } else {
+        "Last unit does not have enough valid bits".into()
+    };
+    Outcome::Refused(format!("invalid base64: {reason}"))
 }
 
 /// A request parameter (the first value), percent-decoded.
@@ -308,6 +338,7 @@ impl<B: Backend> Api<B> {
             tokens,
             queue,
             difficulty,
+            events: events::Log::default(),
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             registrations: AtomicU64::new(0),
@@ -351,6 +382,28 @@ impl<B: Backend> Api<B> {
         self.handle_request(method, target, token, body, None)
     }
 
+    /// Match the handler order even when HTTP refuses a body without reading it.
+    fn authorize(
+        &self,
+        target: &str,
+        token: Option<&str>,
+        size: usize,
+    ) -> Result<String, (u16, String)> {
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        let path = target.split_once('?').map_or(target, |(p, _)| p);
+        if malformed(path) {
+            return Err((400, error_json("malformed request path")));
+        }
+        let path = percent_decode(path);
+        if path != "/health" && !token.is_some_and(|t| self.tokens.is_valid(t)) {
+            return Err((401, error_json("unauthorized")));
+        }
+        if size > MAX_BODY_BYTES {
+            return Err((413, error_json("request body too large")));
+        }
+        Ok(path)
+    }
+
     /// Only HTTP supplies a liveness check and can wait for messages.
     fn handle_request(
         &self,
@@ -360,14 +413,19 @@ impl<B: Backend> Api<B> {
         body: &[u8],
         live: Option<&dyn Fn() -> bool>,
     ) -> (u16, String) {
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let path = percent_decode(path);
-        if path != "/health" && !token.is_some_and(|t| self.tokens.is_valid(t)) {
-            return (401, error_json("unauthorized"));
-        }
-        if body.len() > MAX_BODY_BYTES {
-            return (413, error_json("request body too large"));
+        let path = match self.authorize(target, token, body.len()) {
+            Ok(p) => p,
+            Err(reply) => return reply,
+        };
+        let query = target.split_once('?').map_or("", |(_, q)| q);
+        if method == "GET"
+            && matches!(
+                path.as_str(),
+                "/events" | "/lookup" | "/poll" | "/catalog" | "/torrent"
+            )
+            && malformed(query)
+        {
+            return (400, error_json("invalid request"));
         }
         let outcome = match (method, path.as_str()) {
             ("GET", "/health") => Outcome::Ok(Value::Str("ok".into())),
@@ -379,7 +437,7 @@ impl<B: Backend> Api<B> {
             ("POST", "/send") => self.send(body),
             ("GET", "/poll") => self.poll(query, live),
             ("GET", "/metrics") => self.metrics(),
-            ("GET", "/events") => Outcome::Ok(Value::Arr(Vec::new())),
+            ("GET", "/events") => Outcome::Ok(self.events.query(query)),
             ("GET", "/catalog") => {
                 Self::fetch_unavailable(query, "pub", "catalog fetch not available")
             }
@@ -388,8 +446,12 @@ impl<B: Backend> Api<B> {
         };
         match outcome {
             Outcome::Ok(data) => (200, success_json(data)),
-            Outcome::Refused(message) => (400, error_json(&message)),
+            Outcome::Refused(message) => {
+                self.events.failure(false);
+                (400, error_json(&message))
+            }
             Outcome::Internal => {
+                self.events.failure(true);
                 self.errors.fetch_add(1, Ordering::Relaxed);
                 (500, error_json("internal error"))
             }
@@ -433,8 +495,11 @@ impl<B: Backend> Api<B> {
         let (Some(pub_s), Some(sig_s)) = (pub_s, sig_s) else {
             return Outcome::Refused("pub and signature are required".into());
         };
-        let (Some(raw_pub), Some(raw_sig)) = (decode_url(pub_s), decode_url(sig_s)) else {
-            return Outcome::Refused("invalid base64".into());
+        let Some(raw_pub) = decode_url(pub_s) else {
+            return base64_error(pub_s);
+        };
+        let Some(raw_sig) = decode_url(sig_s) else {
+            return base64_error(sig_s);
         };
         let Ok(public) = <[u8; 32]>::try_from(raw_pub.as_slice()) else {
             return Outcome::Refused("pub must be 32 bytes".into());
@@ -489,6 +554,7 @@ impl<B: Backend> Api<B> {
         );
         if self.backend.register(record) {
             self.registrations.fetch_add(1, Ordering::Relaxed);
+            self.events.info("REGISTRY", &public, "Peer registered");
             Outcome::Ok(Value::Str("registered".into()))
         } else {
             Outcome::Refused("rate limited or at capacity".into())
@@ -511,9 +577,11 @@ impl<B: Backend> Api<B> {
         let (Some(public), Some(enabled)) = (public, enabled) else {
             return Outcome::Refused("pub and enabled required".into());
         };
-        let Some(key) = decode_url(public).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-        else {
+        let Some(raw) = decode_url(public) else {
             return Outcome::Refused("invalid pub".into());
+        };
+        let Ok(key) = <[u8; 32]>::try_from(raw.as_slice()) else {
+            return Outcome::Refused("invalid identity, capacity, or pending work".into());
         };
         let accepted = if enabled {
             self.queue.register_consumer(&key)
@@ -521,6 +589,15 @@ impl<B: Backend> Api<B> {
             self.queue.unregister_consumer(&key)
         };
         if accepted {
+            self.events.info(
+                "PEER",
+                &key,
+                if enabled {
+                    "Consumer enabled"
+                } else {
+                    "Consumer disabled"
+                },
+            );
             Outcome::Ok(Value::Str("consumer updated".into()))
         } else {
             Outcome::Refused("invalid identity, capacity, or pending work".into())
@@ -546,7 +623,7 @@ impl<B: Backend> Api<B> {
             return Outcome::Refused("pub and host are required".into());
         };
         let Some(raw) = decode_url(public) else {
-            return Outcome::Refused("invalid base64".into());
+            return base64_error(public);
         };
         let Ok(key) = <[u8; 32]>::try_from(raw.as_slice()) else {
             return Outcome::Refused("pub must be 32 bytes".into());
@@ -571,6 +648,8 @@ impl<B: Backend> Api<B> {
             None,
         );
         if self.backend.register(record) {
+            self.registrations.fetch_add(1, Ordering::Relaxed);
+            self.events.info("REGISTRY", &key, "Route added");
             Outcome::Ok(Value::Str("routed".into()))
         } else {
             Outcome::Refused("rate limited or at capacity".into())
@@ -589,11 +668,11 @@ impl<B: Backend> Api<B> {
         let Some(host) = host.filter(|h| !h.is_empty()) else {
             return Outcome::Refused("host is required".into());
         };
-        let port = parsed
-            .as_ref()
-            .and_then(|r| number_field(r, "port").ok())
-            .flatten()
-            .unwrap_or(0);
+        let port = match parsed.as_ref().map(|r| number_field(r, "port")) {
+            Some(Err(())) => return Outcome::Refused("invalid request".into()),
+            Some(Ok(Some(port))) => port,
+            _ => 0,
+        };
         let Some(port) = u16::try_from(port).ok().filter(|p| *p > 0) else {
             return Outcome::Refused("port must be in [1, 65535]".into());
         };
@@ -628,7 +707,7 @@ impl<B: Backend> Api<B> {
     fn lookup(&self, query: &str) -> Outcome {
         self.lookups.fetch_add(1, Ordering::Relaxed);
         let count = param(query, "count")
-            .and_then(|c| c.trim().parse::<i64>().ok())
+            .and_then(|c| c.parse::<i32>().ok().map(i64::from))
             .unwrap_or(DEFAULT_LOOKUP_COUNT);
         let forwarders =
             param(query, "forwarders").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
@@ -647,9 +726,7 @@ impl<B: Backend> Api<B> {
                             Value::Int(i64::try_from(p.last_seen_ms).unwrap_or(i64::MAX)),
                         ),
                     ];
-                    if !p.version.is_empty() {
-                        m.push(("icebridgeVersion".into(), Value::Str(p.version.clone())));
-                    }
+                    m.push(("icebridgeVersion".into(), Value::Str(p.version.clone())));
                     Value::Obj(m)
                 })
                 .collect(),
@@ -672,8 +749,11 @@ impl<B: Backend> Api<B> {
         let (Some(target), Some(payload)) = (target, payload) else {
             return Outcome::Refused("targetPub and payload are required".into());
         };
-        let (Some(target), Some(payload)) = (decode_url(target), decode_url(payload)) else {
-            return Outcome::Refused("invalid base64".into());
+        let Some(target) = decode_url(target) else {
+            return base64_error(target);
+        };
+        let Some(payload) = decode_url(payload) else {
+            return base64_error(payload);
         };
         let Ok(target) = <[u8; 32]>::try_from(target.as_slice()) else {
             return Outcome::Refused("targetPub must be 32 bytes".into());
@@ -698,6 +778,7 @@ impl<B: Backend> Api<B> {
         };
         wire.truncate(n);
         if self.backend.send(target, wire) {
+            self.events.info("RELAY", &target, "Message queued");
             Outcome::Ok(Value::Str("queued".into()))
         } else {
             Outcome::Refused("target queue full or no route".into())
@@ -707,7 +788,7 @@ impl<B: Backend> Api<B> {
     /// `GET /poll`.
     fn poll(&self, query: &str, live: Option<&dyn Fn() -> bool>) -> Outcome {
         let count = param(query, "count")
-            .and_then(|c| c.trim().parse::<i64>().ok())
+            .and_then(|c| c.parse::<i32>().ok().map(i64::from))
             .unwrap_or(DEFAULT_POLL_COUNT);
         let max = count.clamp(1, 256) as usize;
         let target = if param_count(query, "pub") == 0 {
@@ -724,7 +805,7 @@ impl<B: Backend> Api<B> {
             }
         };
         let wait_ms = param(query, "waitMs")
-            .and_then(|v| v.trim().parse::<u64>().ok())
+            .and_then(|v| v.parse::<i64>().ok().and_then(|n| u64::try_from(n).ok()))
             .unwrap_or(0)
             .min(25_000);
         let messages = match live {
@@ -739,7 +820,15 @@ impl<B: Backend> Api<B> {
                 .iter()
                 .map(|m| {
                     Value::Obj(vec![
-                        ("sourcePub".into(), Value::Str(encode_url(&m.source))),
+                        // A locally routed send has no rUDP sender. The core uses a zero key.
+                        (
+                            "sourcePub".into(),
+                            Value::Str(if m.source == [0; 32] {
+                                String::new()
+                            } else {
+                                encode_url(&m.source)
+                            }),
+                        ),
                         ("payload".into(), Value::Str(encode_url(&m.payload))),
                         ("receivedMs".into(), Value::Int(m.received_ms)),
                         ("protocolId".into(), Value::Int(i64::from(m.protocol_id))),

@@ -116,6 +116,8 @@ pub struct Config {
     pub local_addr: Option<SocketAddr>,
     /// Hop budget for mesh floods.
     pub mesh_hop_ttl: u8,
+    /// Maximum forwarders sampled for an unknown destination.
+    pub mesh_fanout: usize,
     /// Most peers in the registry.
     pub max_peers: usize,
     /// Registrations per second per key.
@@ -159,6 +161,26 @@ pub enum AckPolicy {
     },
 }
 
+impl Config {
+    /// Desktop settings from IceBridgeConfig and IceBridgeTopology.applyForRole.
+    ///
+    /// ```
+    /// use icebridge::{node::Config, registry::Role};
+    /// assert_eq!(Config::embedded(Role::Both).mesh_fanout, 32);
+    /// ```
+    #[must_use]
+    pub fn embedded(role: crate::registry::Role) -> Self {
+        Self {
+            mesh_fanout: match role {
+                crate::registry::Role::Client => MESH_BROADCAST_FANOUT,
+                crate::registry::Role::Both | crate::registry::Role::Forwarder => 32,
+            },
+            max_qps_per_key: 30.0,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -166,6 +188,7 @@ impl Default for Config {
             max_sessions: 1024,
             local_addr: None,
             mesh_hop_ttl: 3,
+            mesh_fanout: MESH_BROADCAST_FANOUT,
             max_peers: 10_000,
             max_qps_per_key: 50.0,
             packet_rate_global: 2000.0,
@@ -2051,7 +2074,7 @@ impl Node {
         };
         let picks: Vec<(Option<SocketAddr>, [u8; 32])> = self
             .registry
-            .lookup_forwarders(MESH_BROADCAST_FANOUT, &mut rnd)
+            .lookup_forwarders(self.cfg.mesh_fanout.min(96), &mut rnd)
             .into_iter()
             .filter(|p| p.public != me && Some(p.public) != exclude)
             .map(|p| (p.socket_addr(), p.public))

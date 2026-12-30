@@ -31,6 +31,8 @@ use std::sync::Arc;
 pub struct QueueApp {
     /// Where messages wait.
     queue: Arc<InboundQueue>,
+    /// Local identity for a dedicated consumer, if known.
+    local: Option<[u8; 32]>,
 }
 
 impl QueueApp {
@@ -46,17 +48,30 @@ impl QueueApp {
     /// ```
     #[must_use]
     pub fn new(queue: Arc<InboundQueue>) -> Self {
-        Self { queue }
+        Self { queue, local: None }
+    }
+
+    /// Prefer the registered consumer for the socket identity on direct deliveries.
+    ///
+    /// ```
+    /// use icebridge::control::{queue::InboundQueue, runtime_backend::QueueApp};
+    /// let app = QueueApp::new(std::sync::Arc::new(InboundQueue::new())).with_identity([1;32]);
+    /// ```
+    #[must_use]
+    pub fn with_identity(mut self, public: [u8; 32]) -> Self {
+        self.local = Some(public);
+        self
     }
 }
 
 impl App for QueueApp {
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
-        self.queue.offer_shared(source, payload)
+        self.queue
+            .offer_from_rudp(self.local.as_ref(), source, payload)
     }
 
     fn deliver_local(&mut self, target: &[u8; 32], source: &[u8; 32], payload: &[u8]) -> bool {
-        self.queue.offer_from_rudp(Some(target), source, payload)
+        self.queue.offer_for_target(target, source, payload)
     }
 }
 

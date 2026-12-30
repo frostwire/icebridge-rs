@@ -97,6 +97,47 @@ Rust sender keeps Java's retransmission schedule by default (maintainer decision
 schedule (RTT-based retransmission timeout) would help Rust-to-Java reordering and loss and is a
 candidate for a non-default profile.
 
+## Desktop child process
+
+`embedded` uses the same UDP runtime and HTTP server as `run`. The desktop supplies
+all nine options. Its contract uses `--no-dht` and `--relay-port 0`. Discovery,
+search and the local index stay in the app.
+
+| Option | Default | Effect |
+|---|---|---|
+| `--host` | `0.0.0.0` | UDP bind host. HTTP always uses IPv4 loopback. |
+| `--rudp-port` | 6889 | UDP port, or 0 to let the OS choose. |
+| `--control-http-port` | 8081 | TCP port, or 0 to let the OS choose. |
+| `--relay-port` | 6888 | Zero disables the shared queue. A positive value enables it for forwarders. No extra socket. |
+| `--role` | FORWARDER | CLIENT samples up to 6 forwarders per flood. BOTH and FORWARDER sample up to 32. |
+| `--identity-file` | `identity.dat` | Java Ed25519 and X25519 key pairs. Existing keys keep their node ID. |
+| `--no-dht` | Desktop owns discovery | This command never starts a DHT driver. |
+| `--parent-pid` | Unset | Watch this positive PID. Without it the process runs until terminated. |
+| `--auth-tokens-file` | `icebridge-tokens.txt` | Reload when modified. Use one printable ASCII token per line, up to 256 characters each, 128 distinct tokens and 64 KiB total. |
+
+All roles allow 1,024 sessions and 10,000 peers, with a 300-second peer TTL and
+30 registrations per second per key. First launch mines a 20-bit identity. Java's
+four length-prefixed keys are stored together with owner-only permissions on Unix.
+An unreadable or malformed identity is a startup error. The child reports errors
+on stderr and exits nonzero. After both binds it flushes exactly
+`ICEBRIDGE_CONTROL_PORT=<port>` plus a newline on stdout.
+
+Provide the app's token before launch. An empty token set gets a private in-memory token.
+The child never prints or appends it. Only `GET /health` needs no token. Use
+`POST /consumer` with the public key and `enabled=true`, then `GET /poll?pub=<key>`.
+Direct delivery to the socket identity uses its registered consumer first. Local routes
+require their own consumer. Locally originated routed messages have an empty `sourcePub`.
+
+The parent watcher arms before mining and waits on one OS notification. Linux requires
+pidfd support (kernel 5.3 or later). macOS uses kqueue and Windows waits on a process
+handle. Failure to subscribe stops startup. In one 60-second idle comparison on Apple
+silicon, `ps` showed no increase in CPU time at 0.01 s resolution for either process.
+Resident memory was 2,608 KiB with the watcher and 2,592 KiB without it.
+
+Run `cargo test --release --test test_embedded -- --include-ignored --test-threads=1`
+to include both full-difficulty mining tests. The normal suite includes killing a
+launcher process and observing the child's stdout close and HTTP listener disappear.
+
 ## The control API
 
 `icebridge::control` serves the HTTP/JSON surface of FrostWire's `ControlServer` (loopback, bearer
@@ -109,9 +150,16 @@ values and unregistered consumers return immediately. A timeout, another poll fo
 consumer removal or disabling the shared queue ends the wait with an empty list. Direct Rust
 `Api::handle` calls always return immediately.
 
-Differences:
+`GET /events` returns the newest matching events first from a 5,000-entry history.
+Each has `timestampMs`, `level`, `category`, `peerPub` and `message`. Registrations,
+routes, consumer changes, queued messages and refusals are recorded without request
+bodies or credentials. Filter by minimum `level`, comma-separated `category`, message
+substring `q`, peer substring `peer`, inclusive Unix milliseconds `since` and
+`limit` (default 100, clamped to 1–1,000). Text matching ignores case.
 
-* `/events` is always an empty list (this node keeps no event log), `/catalog` and `/torrent` are
+Differences from standalone Java:
+
+* `/catalog` and `/torrent` are
   validated and then refused with the message the Java daemon gives when no fetcher is attached.
   The metrics fields this node does not measure (`relayRateLimited`, `searchRateLimited`,
   `powRejected`, `spamMarkedDropped`, `evicted`, the `transport*` and `requestWork*` counters,
