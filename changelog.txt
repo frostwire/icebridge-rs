@@ -1,4 +1,8 @@
-UNRELEASED
+0.0.5 (2026-12-30)
+
+  - Upgrade the optional rendezvous driver to frostwire-dht 0.3.0, which
+    resists hostile nodes better. A rendezvous bound to [::] now carries IPv6
+    only: bind 0.0.0.0 too for both.
 
   - fix(app): the node keeps running when a shared torrent has an overlong
     name or matching file path. Searches skip that torrent and return other matches.

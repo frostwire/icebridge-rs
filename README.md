@@ -45,8 +45,7 @@ public address plus the key and port printed as `READY <key> <port>`. This binar
 does not announce itself on the DHT. Press Ctrl-D to stop the foreground relay.
 
 For systemd, use `--ignore-stdin` to run until terminated even with stdin closed.
-The first planned release with this flag is 0.0.5. For now, use the
-[source install](#engineering) in place of 0.0.4.
+It needs version 0.0.5 or later.
 
 ```sh
 sudo install -m 755 "$HOME/.cargo/bin/icebridge-relay" /usr/local/bin/icebridge-relay
