@@ -2,13 +2,13 @@
 //!
 //! ```text
 //! icebridge-relay mine --bits 20 --out identity.seed
-//! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 [--relay-profile] [--log-messages]
+//! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 [--relay-profile] [--log-messages] [--ignore-stdin]
 //!                     [--control 127.0.0.1:6891 --tokens tokens.txt [--control-public]]
 //! ```
 //!
 //! The identity file holds the 32-byte Ed25519 seed as 64 hex characters. `run` prints
-//! `READY <public key hex> <port>` on stdout once the socket is bound, then logs one line per
-//! delivered message to stderr and runs until stdin closes.
+//! `READY <public key hex> <port>` on stdout once the socket is bound, then runs until stdin closes.
+//! With `--ignore-stdin` it runs until terminated. Use `--log-messages` to log deliveries to stderr.
 //!
 //! With `--control ADDR` the node also serves the control API of `icebridge::control` (the one
 //! FrostWire's Java daemon serves) and keeps received messages for `GET /poll`. The bearer tokens
@@ -239,12 +239,12 @@ fn mine_command(args: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `run --seed FILE ...`: run a node until stdin closes.
+/// `run --seed FILE ...`: run a node interactively or as a service.
 fn run_command(args: &[String]) -> Result<(), Failure> {
     let seed = flag(args, "--seed")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| unhex_seed(&t))
-        .ok_or(Failure::Usage("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--control ADDR --tokens FILE]"))?;
+        .ok_or(Failure::Usage("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--ignore-stdin] [--control ADDR [--tokens FILE] [--control-public]]"))?;
     let bind: SocketAddr =
         match flag_value(args, "--bind", "--bind needs an address like 0.0.0.0:6889")? {
             None => ([0, 0, 0, 0], 6889).into(),
@@ -332,7 +332,12 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
             Some(server)
         }
     };
-    // Run until stdin closes (a supervisor or a test harness owns the process).
+    if args.iter().any(|a| a == "--ignore-stdin") {
+        // park can wake spuriously. Only process termination stops a service.
+        loop {
+            std::thread::park();
+        }
+    }
     let mut sink = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut sink);
     let (m, _) = h.stats();

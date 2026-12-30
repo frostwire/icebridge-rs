@@ -46,6 +46,9 @@ UNRELEASED
   - fix(relay): invalid --bits, --bind and --difficulty values are errors
     instead of silently falling back to the defaults.
 
+  - change(relay): icebridge-relay run --ignore-stdin keeps the relay running
+    as a service when standard input is closed.
+
   - change(control): the relay accepts new connections immediately and sleeps
     between them. Idle wake-ups fell from 395 to zero in ten seconds.
 

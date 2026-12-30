@@ -302,7 +302,8 @@ fn test_binary_serves_the_control_api_with_a_generated_token() {
     let dir = std::env::temp_dir().join(format!("icebridge-control-bin-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let tokens = dir.join("tokens.txt");
-    let mut child = Command::new(BIN)
+    let mut relay = Command::new(BIN);
+    relay
         .args([
             "run",
             "--bind",
@@ -313,11 +314,9 @@ fn test_binary_serves_the_control_api_with_a_generated_token() {
         ])
         .arg(&tokens)
         .args(["--seed", &fixture("rust-peer")])
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start");
+        .stderr(Stdio::null());
+    let mut child = relay.stdin(Stdio::piped()).spawn().expect("start");
     let mut lines = BufReader::new(child.stdout.take().expect("stdout"));
     let mut read = |prefix: &str| {
         let mut line = String::new();
@@ -335,16 +334,16 @@ fn test_binary_serves_the_control_api_with_a_generated_token() {
     let token = read("TOKEN");
     assert_eq!(token.len(), 64);
     let control: std::net::SocketAddr = read("CONTROL").parse().expect("addr");
-    let ask = |path: &str, token: &str| {
+    let ask = |control: std::net::SocketAddr, path: &str, token: &str| {
         let mut s = std::net::TcpStream::connect(control).expect("connect");
         write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nX-IceBridge-Token: {token}\r\nConnection: close\r\n\r\n").expect("write");
         let mut out = String::new();
         s.read_to_string(&mut out).expect("read");
         out
     };
-    assert!(ask("/health", "").contains(r#""data":"ok""#));
-    assert!(ask("/metrics", "wrong").starts_with("HTTP/1.1 401"));
-    let metrics = ask("/metrics", &token);
+    assert!(ask(control, "/health", "").contains(r#""data":"ok""#));
+    assert!(ask(control, "/metrics", "wrong").starts_with("HTTP/1.1 401"));
+    let metrics = ask(control, "/metrics", &token);
     assert!(
         metrics.contains(&format!(r#""rudpPort":{port}"#)),
         "{metrics}"
@@ -355,30 +354,33 @@ fn test_binary_serves_the_control_api_with_a_generated_token() {
     drop(child.stdin.take());
     assert!(child.wait().expect("exit").success());
     // A second run reuses the token in the file and prints no new one.
-    let mut again = Command::new(BIN)
-        .args([
-            "run",
-            "--bind",
-            "127.0.0.1:0",
-            "--control",
-            "127.0.0.1:0",
-            "--tokens",
-        ])
-        .arg(&tokens)
-        .args(["--seed", &fixture("rust-peer")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start again");
-    let mut out = BufReader::new(again.stdout.take().expect("stdout"));
-    let mut first = String::new();
-    out.read_line(&mut first).expect("READY");
-    let mut second = String::new();
-    out.read_line(&mut second).expect("second line");
-    assert!(second.starts_with("CONTROL"), "no TOKEN line: {second}");
-    drop(again.stdin.take());
-    assert!(again.wait().expect("exit").success());
+    // A service has null stdin and must keep serving until killed.
+    struct Service(std::process::Child);
+    impl Drop for Service {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut again = Service(
+        relay
+            .arg("--ignore-stdin")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("start again"),
+    );
+    let mut out = BufReader::new(again.0.stdout.take().expect("stdout")).lines();
+    let ready = out.next().expect("READY").expect("line");
+    assert!(ready.starts_with("READY "));
+    let second = out.next().expect("CONTROL").expect("line");
+    let addr = second
+        .strip_prefix("CONTROL ")
+        .expect("no TOKEN line")
+        .parse()
+        .expect("addr");
+    assert!(ask(addr, "/health", "").starts_with("HTTP/1.1 200 "));
+    assert_eq!(again.0.try_wait().expect("status"), None);
+    drop(again);
     // Bad control arguments.
     let other_tokens = dir.join("other-tokens.txt");
     let other_tokens = other_tokens.to_string_lossy().into_owned();
@@ -544,4 +546,28 @@ fn test_binary_rejects_invalid_bits_bind_and_difficulty_values() {
         assert_eq!(status.code(), Some(2), "{args:?}");
     }
     assert!(!out.exists(), "invalid --bits must not create output file");
+}
+
+/// Every relay flag in the operator guide appears in the binary's usage text.
+#[test]
+fn test_relay_guide_flags_appear_in_usage() {
+    let guide = include_str!("../README.md")
+        .split_once("\n## Run a relay")
+        .expect("relay guide")
+        .1
+        .split("\n## ")
+        .next()
+        .expect("section");
+    let mut usage = String::new();
+    for command in ["mine", "run"] {
+        let output = Command::new(BIN).arg(command).output().expect("usage");
+        usage.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    let flags = |c: char| !c.is_ascii_alphanumeric() && c != '-';
+    for flag in guide.split(flags).filter(|word| word.starts_with("--")) {
+        assert!(
+            usage.split(flags).any(|word| word == flag),
+            "missing {flag}"
+        );
+    }
 }

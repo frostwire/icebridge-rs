@@ -28,6 +28,57 @@ are in [`docs/PERFORMANCE.md`](https://github.com/frostwire/icebridge-rs/blob/ma
 | `identity`, `identity_record`, `identity_file`, `bip39` | keys, signed identity records, FrostWire's `identity.dat`, 24-word seed phrases |
 | `lan`, `hostcache`, `rendezvous`, `dht` (feature) | LAN beacon, host cache file, DHT topics, and rendezvous on the Mainline DHT |
 
+## Run a relay
+
+With Rust 1.89 or newer, install the binaries and mine a 20-bit identity once.
+Keep the seed private. Messages are signed but unencrypted, so relays can read them.
+
+```sh
+cargo install icebridge-rs
+umask 077
+icebridge-relay mine --bits 20 --out identity.seed
+icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 --relay-profile
+```
+
+Allow inbound UDP 6889 through the host and provider firewalls. Give peers your server’s
+public address plus the key and port printed as `READY <key> <port>`. This binary
+does not announce itself on the DHT. Press Ctrl-D to stop the foreground relay.
+
+For systemd, use `--ignore-stdin` to run until terminated even with stdin closed.
+The first planned release with this flag is 0.0.5. For now, use the
+[source install](#engineering) in place of 0.0.4.
+
+```sh
+sudo install -m 755 "$HOME/.cargo/bin/icebridge-relay" /usr/local/bin/icebridge-relay
+sudo useradd -r -U -d /var/lib/icebridge icebridge
+sudo install -d -m 700 -o icebridge /var/lib/icebridge
+sudo install -m 600 -o icebridge identity.seed /var/lib/icebridge/identity.seed
+```
+
+Save the unit in `/etc/systemd/system/icebridge.service`.
+
+```ini
+[Service]
+User=icebridge
+ExecStart=/usr/local/bin/icebridge-relay run --seed /var/lib/icebridge/identity.seed \
+    --bind 0.0.0.0:6889 --relay-profile --ignore-stdin \
+    --control 127.0.0.1:6891 --tokens /var/lib/icebridge/tokens.txt
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+On first start with `--control` and no stored token, the relay prints the new bearer
+token to stdout. Under systemd it lands in the journal. Restrict access to both the
+journal and the token file.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable icebridge
+sudo systemctl start icebridge
+```
+
 ## The specification
 
 The protocol is documented in the **IceBridge white paper**, in the FrostWire repository:
@@ -50,6 +101,8 @@ FrostWire 7.1.x for desktop and 3.2.x for Android, byte for byte, before it chan
   module must reproduce the vectors from the Java implementation.
 
 ## Engineering
+
+To install from source, run `cargo install --path .` at the root of this checkout.
 
 Every commit passes `./tools/gates.sh`, which includes the dependency policy of `deny.toml` (`cargo deny`: advisories, licenses, sources; also run daily in CI), and Dependabot opens weekly update pull requests. CI shows a coverage table with per-file numbers on every
 run, fuzzes every target (30 s on pushes, 300 s nightly), publishes Criterion medians, builds the
