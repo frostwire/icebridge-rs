@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-icebridge = { package = "icebridge-rs", path = ".." }
+icebridge = { package = "icebridge-rs", path = "..", default-features = false }
 
 [workspace]
 
