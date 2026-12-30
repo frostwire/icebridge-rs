@@ -56,9 +56,7 @@ fn test_sequence_gap_is_ignored_until_the_prefix_arrives() {
 #[test]
 fn test_tampered_signature_and_wrong_connection_are_dropped() {
     let (mut sim, n, peer) = setup();
-    let mut bad = peer.protected(PacketType::Data, 1, 0, b"x");
-    let last = bad.len() - 1;
-    bad[last] ^= 1;
+    let bad = bad_data(&peer);
     assert!(sim.inject(n, peer.addr, &bad).is_empty());
     let mut other_cid = RawPeer::new(50, peer.addr, peer.cid + 1, peer.node_pub);
     other_cid.transcript = peer.transcript;
@@ -636,4 +634,106 @@ fn test_replacements_pass_a_full_subnet_by_at_most_32_sessions() {
     }
     // 288 from the full subnet and the 40 live ones outside it.
     assert_eq!(sim.machines[n].node.session_count(), 328);
+}
+
+fn bad_data(peer: &RawPeer) -> Vec<u8> {
+    let mut data = peer.protected(PacketType::Data, 1, 0, b"x");
+    *data.last_mut().expect("signature") ^= 1;
+    data
+}
+
+fn assert_delivered_and_acked(sim: &mut Sim, n: usize, peer: &RawPeer) {
+    let data = peer.protected(PacketType::Data, 1, 0, b"ok");
+    let out = sim.inject(n, peer.addr, &data);
+    assert_eq!(
+        sim.received(n).last(),
+        Some(&(peer.public(), b"ok".to_vec())),
+        "expected DATA delivery after flood"
+    );
+    let (ty, _, ack, _) = peer.open(&out[0].1).expect("signed ack");
+    assert_eq!((ty, ack), (PacketType::DataAck, 1));
+}
+
+fn flood_session(spoof: bool) {
+    let mut sim = Sim::new(9);
+    let n = sim.add(
+        1,
+        Config {
+            batch_verify: spoof,
+            ..easy()
+        },
+    );
+    let mut first = RawPeer::new(50, addr(50, 7000), 1, sim.public(n));
+    let mut second = RawPeer::new(51, addr(51, 7000), 2, sim.public(n));
+    sim.raw_handshake(n, &mut first, true);
+    sim.raw_handshake(n, &mut second, true);
+    let from = if spoof { second.addr } else { first.addr };
+    let flood = vec![(from, bad_data(&first)); 2000];
+    let before = sim.machines[n].node.metrics().packets_in;
+    assert!(sim.inject_burst(n, &flood).is_empty());
+    assert_eq!(sim.machines[n].node.metrics().packets_in - before, 2000);
+    assert_delivered_and_acked(&mut sim, n, &second);
+    let valid = first.protected(PacketType::Data, 1, 0, b"ok");
+    assert!(sim.inject(n, first.addr, &valid).is_empty());
+    assert_eq!(sim.received(n).len(), 1);
+    sim.now_ns += 1_000_000_000;
+    assert_delivered_and_acked(&mut sim, n, &first);
+}
+
+/// A flood leaves another address able to exchange data while the first recovers.
+#[test]
+fn packet_allowance_survives_a_flood() {
+    flood_session(false);
+}
+
+/// Batch verification charges the session even when the sender names another peer's address.
+#[test]
+fn packet_allowance_survives_a_spoofed_burst() {
+    flood_session(true);
+}
+
+/// An unconfirmed HELLO cannot spend an established peer's share at the same IP.
+#[test]
+fn packet_allowance_survives_an_unfinished_handshake_flood() {
+    let (mut sim, n, peer) = setup();
+    let mut pending = RawPeer::new(51, addr(50, 7001), 2, sim.public(n));
+    let hello = pending.hello_datagram(Some(&sim.public(n)), 1_764_806_400);
+    let out = sim.inject(n, pending.addr, &hello);
+    assert!(pending.accept_ack(&out[0].1));
+    let bad = bad_data(&pending);
+    for _ in 0..2000 {
+        assert!(sim.inject(n, pending.addr, &bad).is_empty());
+    }
+    assert_delivered_and_acked(&mut sim, n, &peer);
+}
+
+/// A busy peer can keep borrowing unused capacity beyond its own refill rate.
+#[test]
+fn packet_allowance_supports_a_steady_thousand_per_second() {
+    let (mut sim, n, peer) = setup();
+    for seq in 1..=4000 {
+        sim.now_ns += 1_000_000;
+        let data = peer.protected(PacketType::Data, seq, 0, b"x");
+        sim.inject(n, peer.addr, &data);
+        assert_eq!(sim.received(n).len(), seq as usize);
+    }
+}
+
+/// A one-packet budget refills after the handshake spends its only token.
+#[test]
+fn packet_allowance_of_one_refills() {
+    let mut sim = Sim::new(9);
+    let n = sim.add(
+        1,
+        Config {
+            packet_rate_global: 1.0,
+            ..easy()
+        },
+    );
+    let mut peer = RawPeer::new(50, addr(50, 7000), 1, sim.public(n));
+    sim.raw_handshake(n, &mut peer, true);
+    let data = peer.protected(PacketType::Data, 1, 0, b"ok");
+    assert!(sim.inject(n, peer.addr, &data).is_empty());
+    sim.now_ns += 1_000_000_000;
+    assert_delivered_and_acked(&mut sim, n, &peer);
 }

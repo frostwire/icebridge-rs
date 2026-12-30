@@ -83,6 +83,12 @@ impl<K: Hash + Eq> RateLimiter<K> {
         }
     }
 
+    /// Reserve the whole table up front for packet admission.
+    pub(crate) fn preallocated(mut self) -> Self {
+        self.buckets.reserve(self.max_buckets);
+        self
+    }
+
     /// Consume one token for `key` at time `now_ms`; false when rate limited or the table is full.
     ///
     /// ```
@@ -159,10 +165,16 @@ impl<K: Hash + Eq> RateLimiter<K> {
     /// ```
     #[must_use]
     pub fn has_token(&self, key: &K, now_ms: u64) -> bool {
-        self.buckets.get(key).is_none_or(|b| {
+        self.remaining(key, now_ms)
+            .is_none_or(|tokens| tokens >= 1.0)
+    }
+
+    /// Refilled balance without touching the bucket, or None for a new key.
+    pub(crate) fn remaining(&self, key: &K, now_ms: u64) -> Option<f64> {
+        self.buckets.get(key).map(|b| {
             #[allow(clippy::cast_precision_loss)]
             let elapsed_sec = now_ms.saturating_sub(b.last_seen_ms) as f64 / 1000.0;
-            (b.tokens + elapsed_sec * self.refill_per_sec).min(self.capacity) >= 1.0
+            (b.tokens + elapsed_sec * self.refill_per_sec).min(self.capacity)
         })
     }
 

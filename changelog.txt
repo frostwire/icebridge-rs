@@ -1,3 +1,8 @@
+0.0.6 (unreleased)
+
+  - A flood of packets from one address no longer uses up the whole node's
+    allowance and causes other peers to lose their connections.
+
 0.0.5 (2026-12-30)
 
   - Upgrade the optional rendezvous driver to frostwire-dht 0.3.0, which

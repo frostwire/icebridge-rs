@@ -137,12 +137,12 @@ fn established(
     sessions: usize,
     ack_policy: AckPolicy,
     batch_verify: bool,
+    packet_rate_global: f64,
 ) -> (Node, Sink, Vec<Peer>) {
     let cfg = Config {
         identity_difficulty: 0,
         max_sessions: 4096,
-        // The clock stands still in a benchmark; do not let the global limiter cut it short.
-        packet_rate_global: 1e12,
+        packet_rate_global,
         ack_policy,
         batch_verify,
         ..Config::default()
@@ -222,7 +222,7 @@ fn data_packets(peer: &Peer, node_pub: &[u8; 32], count: usize, len: usize) -> V
 fn node_paths(c: &mut Criterion) {
     let mut g = c.benchmark_group("node");
     for sessions in [1usize, 1000] {
-        let (mut node, mut host, peers) = established(sessions, AckPolicy::Immediate, false);
+        let (mut node, mut host, peers) = established(sessions, AckPolicy::Immediate, false, 1e12);
         assert_eq!(node.session_count(), sessions);
         let from = peers[sessions - 1].from;
         // A datagram that fails cheaply (unknown connection id): the session-table miss path.
@@ -231,6 +231,14 @@ fn node_paths(c: &mut Criterion) {
             b.iter(|| node.on_datagram(&mut host, from, black_box(&miss)))
         });
     }
+    // The handshake spends one token and DATA spends the address share. Time stands still.
+    let (mut node, mut host, peers) = established(1, AckPolicy::Immediate, false, 2.0);
+    let peer = &peers[0];
+    let data = data_packets(peer, node.public(), 1, 1);
+    node.on_datagram(&mut host, peer.from, &data[0]);
+    g.bench_function("datagram_over_ip_limit", |b| {
+        b.iter(|| node.on_datagram(&mut host, peer.from, black_box(&data[0])))
+    });
     // The steady-state hot path: an authenticated DATA packet is looked up, verified and
     // delivered to the application, then acknowledged: one signed DATA_ACK per packet as the Java
     // node does ("immediate"), or one cumulative DATA_ACK per eight packets and per burst
@@ -255,7 +263,8 @@ fn node_paths(c: &mut Criterion) {
                         let mut remaining = iters;
                         while remaining > 0 {
                             let chunk = remaining.min(20_000);
-                            let (mut node, mut host, peers) = established(sessions, policy, batch);
+                            let (mut node, mut host, peers) =
+                                established(sessions, policy, batch, 1e12);
                             let peer = &peers[sessions - 1];
                             let node_pub = *node.public();
                             let mut packets = data_packets(peer, &node_pub, chunk as usize, len);

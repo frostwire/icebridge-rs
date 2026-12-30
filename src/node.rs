@@ -120,8 +120,10 @@ pub struct Config {
     pub max_peers: usize,
     /// Registrations per second per key.
     pub max_qps_per_key: f64,
-    /// Authenticated packets accepted per second across all sessions. FrostWire's Java relay
-    /// allows 2000, which caps its throughput; raise it for a relay that should carry more.
+    /// Global burst and packets per second allowed before signature verification (default 2000).
+    /// Each session IP shares a burst of half that limit, refilling at a quarter of the limit
+    /// per second. It can borrow while more than half the global burst remains. Unfinished
+    /// handshakes have a separate share per IP. Bursts hold at least one packet.
     pub packet_rate_global: f64,
     /// Verify the signatures of a burst of datagrams together in [`Node::on_datagrams`]: about 2.5
     /// times less CPU per packet than one by one. Off by default (see [`crate::identity::verify_batch`]
@@ -242,6 +244,45 @@ impl std::hash::Hasher for SeededHasher {
 /// Sessions keyed by connection id with the seeded hasher.
 type SessionMap = HashMap<u64, Session, SeededState>;
 
+/// Shared verification budget and the shares that protect it under load.
+struct PacketBudget {
+    /// All sessions together.
+    global: RateLimiter<()>,
+    /// A HELLO can claim another peer's IP until its handshake finishes.
+    per_ip: RateLimiter<(IpAddr, bool)>,
+    /// Borrow only above this balance.
+    reserve: f64,
+}
+
+impl PacketBudget {
+    /// Leave room for recently closed sessions until the limiter's idle sweep.
+    fn new(rate: f64) -> Self {
+        let reserve = rate / 2.0;
+        Self {
+            global: RateLimiter::new(rate.max(1.0), rate, 1, 60_000).preallocated(),
+            per_ip: RateLimiter::new(
+                reserve.max(1.0),
+                rate / 4.0,
+                4 * MAX_GLOBAL_SESSIONS,
+                60_000,
+            )
+            .preallocated(),
+            reserve,
+        }
+    }
+
+    /// Charge the session address because the datagram source is still unverified.
+    fn admit(&mut self, session: &Session, now_ms: u64) -> bool {
+        let key = (session.remote_addr.ip(), session.authenticated);
+        (self.per_ip.try_acquire(key, now_ms)
+            || self
+                .global
+                .remaining(&(), now_ms)
+                .is_none_or(|left| left > self.reserve))
+            && self.global.try_acquire((), now_ms)
+    }
+}
+
 /// The transport node.
 ///
 /// ```
@@ -281,8 +322,8 @@ pub struct Node {
     hello_out: RateLimiter<()>,
     /// HELLO_ACKs answering our own dials, apart from what strangers can use up.
     hello_ack_in: RateLimiter<()>,
-    /// Authenticated packets overall.
-    packet_global: RateLimiter<()>,
+    /// Admission before signature verification.
+    packet_budget: PacketBudget,
     /// Retained packets and bytes across sessions.
     totals: Totals,
     /// Session deadlines: (milliseconds, connection id).
@@ -393,7 +434,7 @@ impl Node {
             hello_in: RateLimiter::new(200.0, 50.0, 1, 60_000),
             hello_out: RateLimiter::new(200.0, 50.0, 1, 60_000),
             hello_ack_in: RateLimiter::new(200.0, 50.0, 1, 60_000),
-            packet_global: RateLimiter::new(packet_rate, packet_rate, 1, 60_000),
+            packet_budget: PacketBudget::new(packet_rate),
             totals: Totals::default(),
             timers: BTreeSet::new(),
             metrics: Metrics::default(),
@@ -1298,7 +1339,7 @@ impl Node {
         if s.transcript.is_none() || !s.valid_ack(pkt.ack) {
             return;
         }
-        if !self.packet_global.try_acquire((), now_ms) {
+        if !self.packet_budget.admit(s, now_ms) {
             return;
         }
         let (Some(key), Some(peer), Some(t)) =
@@ -2128,8 +2169,10 @@ impl Node {
         let now_ms = host.now_ns() / 1_000_000;
         self.batch_msgs.clear();
         self.batch_cands.clear();
+        // A rate-limited packet must not be retried on the single-datagram path.
+        let mut refused = [false; crate::identity::MAX_BATCH];
         for (index, d) in chunk.iter().enumerate() {
-            self.prepare(index, d, now_ms);
+            self.prepare(index, d, now_ms, &mut refused[index]);
         }
         // Verify every candidate together, or one by one when only one or the batch fails.
         let all_ok = self.batch_cands.len() >= 2 && self.verify_candidates();
@@ -2146,7 +2189,9 @@ impl Node {
         for (index, d) in chunk.iter().enumerate() {
             let cand = self.batch_cands.get(next).filter(|c| c.index == index);
             let Some(c) = cand else {
-                self.on_datagram(host, d.from, d.data);
+                if !refused[index] {
+                    self.on_datagram(host, d.from, d.data);
+                }
                 continue;
             };
             next += 1;
@@ -2175,9 +2220,9 @@ impl Node {
     }
 
     /// Decide whether datagram `index` joins the batch: a protected packet for a session that
-    /// passes the cheap checks. Counts it and charges the global packet limiter like
+    /// passes the cheap checks. Counts it and charges the packet budget like
     /// [`Node::on_datagram`] would.
-    fn prepare(&mut self, index: usize, d: &Datagram<'_>, now_ms: u64) {
+    fn prepare(&mut self, index: usize, d: &Datagram<'_>, now_ms: u64, refused: &mut bool) {
         if !valid_address(&d.from) {
             return;
         }
@@ -2200,14 +2245,12 @@ impl Node {
         if !s.valid_ack(view.ack_through()) || s.remote_key().is_none() {
             return;
         }
-        if !self.packet_global.try_acquire((), now_ms) {
-            // Counted as received, then refused by the limiter, like the single-packet path.
-            self.metrics.packets_in += 1;
-            self.metrics.bytes_in += d.data.len() as u64;
-            return;
-        }
         self.metrics.packets_in += 1;
         self.metrics.bytes_in += d.data.len() as u64;
+        if !self.packet_budget.admit(s, now_ms) {
+            *refused = true;
+            return;
+        }
         let payload = view.payload();
         let body_len = payload.len() - SIGNATURE_LENGTH;
         let meta = PacketMeta {
