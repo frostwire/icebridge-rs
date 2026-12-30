@@ -37,6 +37,18 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Reach a wildcard listener through loopback of the same address family.
+pub(crate) fn wake_addr(mut addr: SocketAddr) -> SocketAddr {
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    addr
+}
+
 /// The application behind the node: receives payloads from authenticated peers.
 ///
 /// ```
@@ -178,17 +190,7 @@ impl Handle {
 
     /// Wake the thread: a one-byte datagram the node discards.
     fn wake(&self) {
-        // A wildcard bind is reached through loopback of the same family.
-        let target = if self.addr.ip().is_unspecified() {
-            let ip: std::net::IpAddr = if self.addr.is_ipv4() {
-                [127, 0, 0, 1].into()
-            } else {
-                std::net::Ipv6Addr::LOCALHOST.into()
-            };
-            SocketAddr::new(ip, self.addr.port())
-        } else {
-            self.addr
-        };
+        let target = wake_addr(self.addr);
         // Sent from the target's own address: Windows does not deliver from loopback to a LAN address.
         let mut local = target;
         local.set_port(0);

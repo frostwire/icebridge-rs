@@ -113,7 +113,7 @@ impl Timeouts {
     }
 }
 
-/// A running control server. Dropping it stops accepting and waits for the accept thread.
+/// A running control server. Dropping it stops new requests and wakes waiting polls.
 ///
 /// ```
 /// use icebridge::control::http::ControlServer;
@@ -140,6 +140,8 @@ pub struct ControlServer {
     addr: SocketAddr,
     /// Set to stop.
     stop: Arc<AtomicBool>,
+    /// Wake waiting polls even if the accept thread cannot be reached.
+    queue: Arc<super::InboundQueue>,
     /// The accept thread.
     thread: Option<JoinHandle<()>>,
 }
@@ -219,9 +221,9 @@ impl ControlServer {
         }
         let timeouts = timeouts.normalized();
         let listener = TcpListener::bind(addr)?;
-        listener.set_nonblocking(true)?;
         let bound = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
+        let queue = Arc::clone(&api.queue);
         let api = Arc::new(api);
         let active = Arc::new(AtomicUsize::new(0));
         let stop_flag = Arc::clone(&stop);
@@ -231,9 +233,8 @@ impl ControlServer {
                 while !stop_flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            // Some platforms hand the accepted socket the listener's non-blocking mode.
-                            if stream.set_nonblocking(false).is_err() {
-                                continue;
+                            if stop_flag.load(Ordering::Relaxed) {
+                                break;
                             }
                             if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                                 active.fetch_sub(1, Ordering::SeqCst);
@@ -254,11 +255,11 @@ impl ControlServer {
                         Err(_) => std::thread::sleep(Duration::from_millis(20)),
                     }
                 }
-                api.queue.wake_on_shutdown();
             })?;
         Ok(Self {
             addr: bound,
             stop,
+            queue,
             thread: Some(thread),
         })
     }
@@ -293,6 +294,12 @@ impl ControlServer {
 impl Drop for ControlServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.queue.wake_on_shutdown();
+        // Wake blocking accept. If the connection fails, joining could wait forever.
+        let target = crate::runtime::wake_addr(self.addr);
+        if TcpStream::connect_timeout(&target, Duration::from_millis(100)).is_err() {
+            return;
+        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

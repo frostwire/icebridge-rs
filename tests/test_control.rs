@@ -878,6 +878,48 @@ fn http(addr: SocketAddr, request: &str) -> String {
     out
 }
 
+/// Fresh connections should not wait for a periodic accept check.
+#[test]
+fn health_on_new_connections_is_prompt() {
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api(0).0, false).unwrap();
+    let mut times = [Duration::ZERO; 21];
+    for time in &mut times {
+        let start = Instant::now();
+        let reply = http(server.local_addr(), "GET /health HTTP/1.0\r\n\r\n");
+        *time = start.elapsed();
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    }
+    times.sort_unstable();
+    let median = times[times.len() / 2];
+    assert!(
+        median < Duration::from_millis(10),
+        "median round trip for 21 /health requests on fresh connections was {median:?}, expected under 10 ms"
+    );
+}
+
+/// Shutdown wakes an idle listener even when bound to a wildcard address.
+#[test]
+fn idle_control_server_stops_promptly() {
+    for bind in ["127.0.0.1:0", "0.0.0.0:0", "[::1]:0", "[::]:0"] {
+        let addr: SocketAddr = bind.parse().unwrap();
+        if addr.is_ipv6() && std::net::TcpListener::bind(addr).is_err() {
+            continue;
+        }
+        let server = ControlServer::start(addr, api(0).0, true).unwrap();
+        // Complete a request so shutdown cannot race thread startup.
+        let host = if addr.is_ipv4() { "127.0.0.1" } else { "::1" };
+        let local = SocketAddr::new(host.parse().unwrap(), server.local_addr().port());
+        assert!(http(local, "GET /health HTTP/1.0\r\n\r\n").contains("200 OK"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(server);
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(1))
+            .unwrap_or_else(|e| panic!("dropping idle server on {bind}: {e}"));
+    }
+}
+
 fn start_poll(server: &ControlServer, query: &str) -> TcpStream {
     let mut client = TcpStream::connect(server.local_addr()).unwrap();
     write!(

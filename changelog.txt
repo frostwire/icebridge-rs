@@ -46,6 +46,9 @@ UNRELEASED
   - fix(relay): invalid --bits, --bind and --difficulty values are errors
     instead of silently falling back to the defaults.
 
+  - change(control): the relay accepts new connections immediately and sleeps
+    between them. Idle wake-ups fell from 395 to zero in ten seconds.
+
   - change(control): clients can wait up to 25 seconds for a message instead
     of asking the relay three times a second.
 

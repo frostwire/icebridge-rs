@@ -34,6 +34,16 @@ per core. The cumulative acknowledgement is wire-compatible (acks were always cu
 verification checks a random linear combination (2.5 times cheaper per signature at 32 per batch)
 and falls back to strict one-by-one verification when a batch fails.
 
+## Idle control server
+
+The control thread woke **395 times in 10 seconds** at `a01c2b2` and **0 times** with blocking
+accept. On macOS arm64, I temporarily printed one line to stderr immediately after each
+`listener.accept()` returned, including errors. For each debug build I ran
+`icebridge-relay run --seed FILE --difficulty 0 --bind 127.0.0.1:0 --control 127.0.0.1:0 --tokens FILE2`
+with stdin open and no clients. One second after the relay printed `CONTROL`, I discarded the
+startup lines and counted the next ten seconds of output before closing stdin. The count covers
+only the accept thread and excludes the shutdown connection.
+
 ## Against the Java transport
 
 `tools/bench/compare.py` starts a server (FrostWire's `RudpServer` + `RudpSessionManager` through
