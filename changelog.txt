@@ -1,5 +1,8 @@
 UNRELEASED
 
+  - fix(app): the node keeps running when a shared torrent has an overlong
+    name or matching file path. Searches skip that torrent and return other matches.
+
   - security(node): a replayed HELLO no longer tears down a live session or
     captures its data. An association is replaced only once the new handshake
     has proved the peer's key.

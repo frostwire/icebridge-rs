@@ -273,6 +273,45 @@ fn test_a_requester_is_rate_limited() {
     assert!(!server.take_outbound().is_empty());
 }
 
+fn oversized_matches() -> Index {
+    let mut file_match = torrent(2, "Ubuntu");
+    file_match.matched_file = Some("x".repeat(8193));
+    Index {
+        torrents: vec![torrent(1, &format!("{:x<2049}", "Ubuntu ")), file_match],
+        ..Index::default()
+    }
+}
+
+fn signed_answer(index: Index) -> SearchResponse {
+    let mut server = service(2, index, config());
+    let requester = Identity::from_seed(&[1; 32]);
+    let request = SearchRequest::sign(&requester, "ubuntu", 1, 1, [1; 32], WALL);
+    let out = send_search(&mut server, &requester, &request);
+    assert_eq!(out.len(), 1);
+    let view = mesh::MeshView::decode(&out[0].payload).unwrap();
+    let response = SearchResponse::from_json(view.payload()).unwrap();
+    assert!(response.final_chunk && response.verify(server.public()));
+    response
+}
+
+/// Oversized matches leave room for a name of exactly 2048 UTF-16 units.
+#[test]
+fn test_oversized_matches_do_not_count_toward_the_search_limit() {
+    let mut index = oversized_matches();
+    let name = format!("{:x<2048}", "Ubuntu ");
+    index.torrents.push(torrent(3, &name));
+    let response = signed_answer(index);
+    assert_eq!(response.rows.len(), 1);
+    assert_eq!(response.rows[0].info_hash, [3; 20]);
+    assert_eq!(response.rows[0].name, name);
+}
+
+/// A search with only oversized matches gets a signed empty answer.
+#[test]
+fn test_oversized_matches_alone_give_an_empty_answer() {
+    assert!(signed_answer(oversized_matches()).rows.is_empty());
+}
+
 #[test]
 fn test_a_pure_forwarder_does_not_send_empty_answers() {
     let requester = Identity::from_seed(&[1; 32]);
@@ -286,13 +325,7 @@ fn test_a_pure_forwarder_does_not_send_empty_answers() {
     );
     let r = SearchRequest::sign(&requester, "ubuntu", 25, 1, [1; 32], WALL);
     assert!(send_search(&mut quiet, &requester, &r).is_empty());
-    let mut chatty = service(3, Index::default(), config());
-    let r = SearchRequest::sign(&requester, "ubuntu", 25, 1, [2; 32], WALL);
-    let out = send_search(&mut chatty, &requester, &r);
-    assert_eq!(out.len(), 1, "an empty answer is still an answer");
-    let view = mesh::MeshView::decode(&out[0].payload).unwrap();
-    let response = SearchResponse::from_json(view.payload()).unwrap();
-    assert!(response.rows.is_empty() && response.final_chunk && response.verify(chatty.public()));
+    assert!(signed_answer(Index::default()).rows.is_empty());
 }
 
 fn forwarder_with_peers(count: u8) -> Service<Index> {

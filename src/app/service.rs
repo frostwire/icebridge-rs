@@ -53,6 +53,9 @@ pub const MAX_HELD_SEARCH_BYTES: usize = 4 * MAX_SEARCH_BYTES;
 
 /// A torrent in the local index.
 ///
+/// Search results omit torrents whose name exceeds 2048 UTF-16 units or whose
+/// matched file path exceeds 8192 UTF-16 units.
+///
 /// ```
 /// use icebridge::app::service::LocalTorrent;
 /// let t = LocalTorrent { info_hash: [1; 20], name: "n".into(), size_bytes: 1, file_count: 1,
@@ -672,14 +675,13 @@ impl<I: LocalIndex> Service<I> {
             },
         );
         let limit = request.limit.clamp(1, super::search::MAX_LIMIT) as usize;
-        let mut found = self.index.search(
+        let found = self.index.search(
             &request.keywords,
             limit.saturating_mul(4).max(limit).min(200),
         );
-        found.retain(|t| self.index.is_publicly_shared(&t.info_hash));
-        found.truncate(limit);
         let rows: Vec<Row> = found
             .into_iter()
+            .filter(|t| self.index.is_publicly_shared(&t.info_hash))
             .map(|t| Row {
                 info_hash: t.info_hash,
                 name: t.name,
@@ -691,6 +693,8 @@ impl<I: LocalIndex> Service<I> {
                 seeder_endpoints: self.config.seeder_endpoints.clone(),
                 public_catalog: self.config.public_catalog,
             })
+            .filter(Row::is_valid)
+            .take(limit)
             .collect();
         if let Some(a) = self.replay.get_mut(&key) {
             a.ready = true;
