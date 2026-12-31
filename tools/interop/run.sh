@@ -20,11 +20,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 cd "$frostwire/desktop"
-for attempt in 1 2 3; do
-  ICEBRIDGE_CP_OUT="$work/cp.txt" ./gradlew -q -I "$here/classpath.init.gradle" printRuntimeClasspath && break
-  [ "$attempt" = 3 ] && exit 1
-  echo "classpath build failed (attempt $attempt), retrying in 60 s"; sleep 60
-done
+ICEBRIDGE_CP_OUT="$work/cp.txt" "$here/retry.sh" ./gradlew -q -I "$here/classpath.init.gradle" printRuntimeClasspath
 mkdir -p "$work/peer"
 javac -proc:none -cp "$(cat "$work/cp.txt")" -d "$work/peer" "$here/java/JavaPeer.java" "$here/java/ControlClient.java"
 

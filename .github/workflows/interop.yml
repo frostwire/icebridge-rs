@@ -1,8 +1,7 @@
 name: Interop with the Java implementation
 
 # Proves compatibility: the vectors in spec/vectors must equal what the Java code produces today,
-# and a Rust node must talk to a Java node in both directions. The Java side is checked out at the
-# ref below; bump it deliberately when FrostWire's protocol changes.
+# Rust and Java nodes must exchange messages, and Desktop must launch the Rust relay.
 
 on:
   push:
@@ -13,7 +12,7 @@ on:
   workflow_dispatch:
 
 env:
-  FROSTWIRE_REF: cd24dc06ca8f126de50c047531a1dea77ee5c214
+  FROSTWIRE_REF: 69d29344e694a88ba68e030af6ed6947cca4ec80
 
 jobs:
   vectors-in-sync:
@@ -21,12 +20,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
+      - &frostwire
+        uses: actions/checkout@v7
         with:
           repository: frostwire/frostwire
           ref: ${{ env.FROSTWIRE_REF }}
           path: frostwire
-      - uses: actions/setup-java@v6
+      - &jdk
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '27'
@@ -34,17 +35,13 @@ jobs:
           cache-dependency-path: |
             frostwire/desktop/*.gradle
             frostwire/desktop/gradle/wrapper/gradle-wrapper.properties
-      - name: Download Maven Central artifacts from Google's mirror (Central answers 429 to runners)
+      - &mirror
+        name: Download Maven Central artifacts from Google's mirror (Central answers 429 to runners)
+        shell: bash
         run: mkdir -p ~/.gradle/init.d && cp tools/interop/central-mirror.init.gradle ~/.gradle/init.d/
       - name: Regenerate the vectors from the Java code and compare
         run: |
-          # Maven Central rate-limits CI runners (HTTP 429); retry the generation only. The
-          # comparison below is never retried.
-          for attempt in 1 2 3; do
-            tools/interop/regenerate_vectors.sh frostwire /tmp/vectors && break
-            [ "$attempt" = 3 ] && exit 1
-            echo "generation failed (attempt $attempt), retrying in 60 s"; sleep 60
-          done
+          tools/interop/retry.sh tools/interop/regenerate_vectors.sh frostwire /tmp/vectors
           # README.md in spec/vectors is hand-written; every generated JSON file must match, and the
           # set of JSON files must be identical in both directions.
           diff -ru --exclude=README.md spec/vectors /tmp/vectors
@@ -54,21 +51,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: frostwire/frostwire
-          ref: ${{ env.FROSTWIRE_REF }}
-          path: frostwire
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '27'
-          cache: gradle
-          cache-dependency-path: |
-            frostwire/desktop/*.gradle
-            frostwire/desktop/gradle/wrapper/gradle-wrapper.properties
-      - name: Download Maven Central artifacts from Google's mirror (Central answers 429 to runners)
-        run: mkdir -p ~/.gradle/init.d && cp tools/interop/central-mirror.init.gradle ~/.gradle/init.d/
+      - *frostwire
+      - *jdk
+      - *mirror
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Interop scenarios
@@ -88,3 +73,30 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+  desktop-launcher:
+    name: Desktop launches the Rust relay (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - *frostwire
+      - *jdk
+      - *mirror
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --bin icebridge-relay
+      - name: Build Desktop and its tests
+        shell: bash
+        working-directory: frostwire/desktop
+        run: ../../tools/interop/retry.sh ./gradlew testClasses jar icebridgeJar
+      - name: Run the launcher tests once and check the JUnit report
+        shell: bash
+        working-directory: frostwire/desktop
+        env:
+          JAVA_TOOL_OPTIONS: -Dfrostwire.icebridge.relay="${{ github.workspace }}/target/debug/icebridge-relay${{ runner.os == 'Windows' && '.exe' || '' }}"
+        run: ../../tools/interop/launcher.sh >> "$GITHUB_STEP_SUMMARY"

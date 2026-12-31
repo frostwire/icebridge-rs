@@ -1,7 +1,7 @@
 # Interop with the Java implementation
 
 The Java code in `frostwire/frostwire` (`common/.../search/relay`) is the authority. CI
-(`.github/workflows/interop.yml`) builds it from a pinned commit with JDK 27 and checks two things
+(`.github/workflows/interop.yml`) builds it from a pinned commit with JDK 27 and checks three things
 on every push and nightly:
 
 1. **Vectors.** `tools/interop/regenerate_vectors.sh` regenerates `spec/vectors/*.json` from the
@@ -12,6 +12,9 @@ on every push and nightly:
 2. **Live exchange.** `tools/interop/run.sh` starts the production Java transport in a child JVM
    (`tools/interop/java/JavaPeer.java`) and runs `tests/interop_java.rs` against a Rust node over
    real UDP on loopback, with `ICEBRIDGE_REQUIRE_JAVA=1` so a missing Java side fails the job.
+3. **Desktop launcher.** `tools/interop/launcher.sh` runs FrostWire's `RustRelayLaunchTest` with
+   the built relay path in `JAVA_TOOL_OPTIONS` so the Gradle test JVM receives it. The job checks
+   the JUnit XML because Gradle can succeed when the tests skip.
 
 ## Matrix (what passes against Java today)
 
@@ -33,6 +36,7 @@ on every push and nightly:
 | A Rust client searches, browses and fetches from a Java node (`IncomingSearchRequestHandler`, `RelaySearchService`) | passes |
 | Index digest, cluster digest and `NODE_META` announcements: codecs and bits | vectors only (Java directory not driven live) |
 | FrostWire's own `IceBridgeClient` drives the Rust node's control API: `/health`, `rudpPort` from `/metrics`, a signed `/register` (proof of work and clock checked), `/route`, `/lookup`, `/send` through the node to a second Rust node, `/consumer`, and `/poll` collecting a message relayed to the registered local endpoint | passes |
+| Desktop starts the Rust relay, respawns it after a crash and stops it on close | Linux, macOS and Windows. Linux and macOS also check that switching back to the JAR stops a stale Rust child |
 | Karma | not an IBP1 protocol: it travels on the DHT and Bitcoin header anchors (see ROADMAP) |
 | Identity records (versions 1 to 4), BIP39 seed phrases, `identity.dat` (JDK and BouncyCastle X25519 encodings), LAN beacon, host cache file, DHT topic names | Java vectors, every case Java accepts or refuses |
 | DHT rendezvous (BEP 5 announce and lookup, BEP 44 identity records) over `frostwire-dht` | private DHT of Rust nodes on loopback in CI. Public DHT by hand on 2026-12-30: relays announced, an independent node found them and read their records, and each relay completed handshakes with nodes it found. A handshake with a relay at its announced address, from another network, is not tested |
