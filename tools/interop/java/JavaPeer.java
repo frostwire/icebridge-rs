@@ -149,14 +149,6 @@ public final class JavaPeer {
     }
 
     @Override
-    public void markPublished(String ih, long ts) {}
-
-    @Override
-    public List<String> needsRepublish(long nowSec, long thresholdSec) {
-      return List.of();
-    }
-
-    @Override
     public void updateLastSeen(String ih, long ts) {}
 
     @Override
