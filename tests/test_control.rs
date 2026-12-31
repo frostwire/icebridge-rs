@@ -6,7 +6,7 @@ use icebridge::control::http::{ControlServer, Timeouts, MAX_CONNECTIONS};
 use icebridge::control::queue::{InboundQueue, MAX_CONSUMERS, MAX_MESSAGES, MAX_PAYLOAD_BYTES};
 use icebridge::control::runtime_backend::{QueueApp, RuntimeBackend};
 use icebridge::control::tokens::{Tokens, MAX_TOKENS, MAX_TOKEN_LENGTH};
-use icebridge::control::{Api, Backend, BackendStatus};
+use icebridge::control::{Api, Backend, BackendStatus, MAX_BODY_BYTES};
 use icebridge::identity::Identity;
 use icebridge::json::{parse, Value};
 use icebridge::node::{Config, ProbeState};
@@ -1241,6 +1241,98 @@ fn test_the_runtime_backend_and_queue_app_cover_the_node_surface() {
     );
     assert_eq!(queue.poll(Some(&[5; 32]), 10).len(), 1);
     assert_eq!(queue.poll(None, 10).len(), 1);
+}
+
+/// A delayed reader gets the entire rejection and a clean EOF despite queued input.
+#[test]
+fn early_rejection_reaches_a_delayed_reader() {
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api(0).0, false).unwrap();
+    let mut client = TcpStream::connect(server.local_addr()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    // The second newline triggers rejection. Leave much more than a BufReader can hold.
+    client.write_all(&[b'\n'; 48 * 1024]).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+
+    let mut reply = String::new();
+    let result = client.read_to_string(&mut reply);
+    assert!(
+        reply.starts_with("HTTP/1.1 400 Bad Request"),
+        "{result:?} {reply:?}"
+    );
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .unwrap();
+    assert_eq!(body.len(), length.parse::<usize>().unwrap(), "{result:?}");
+    result.expect("expected a clean EOF after the rejection");
+}
+
+#[path = "../src/control/http/reply.rs"]
+mod reply;
+
+/// Check the actual socket timeout without relying on platform-specific buffer sizes.
+#[test]
+fn early_rejection_caps_the_write_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client.write_all(&[0; MAX_BODY_BYTES]).unwrap();
+    let budget = Duration::from_secs(1);
+    let deadline = Instant::now() + budget;
+    reply::reject(&server, 400, "{}", Duration::from_secs(5), Some(deadline)).unwrap();
+    let timeout = server.write_timeout().unwrap().unwrap();
+    assert!(timeout <= budget, "rejection write timeout was {timeout:?}");
+}
+
+/// A trickle below the byte limit cannot renew the request deadline after rejection.
+#[test]
+fn early_rejection_cuts_off_a_trickling_sender() {
+    let timeouts = Timeouts {
+        request: Duration::from_millis(300),
+        ..Timeouts::default()
+    };
+    let server = ControlServer::start_with_timeouts(
+        "127.0.0.1:0".parse().unwrap(),
+        api(0).0,
+        false,
+        timeouts,
+    )
+    .unwrap();
+    let mut client = TcpStream::connect(server.local_addr()).unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    client.write_all(b"\n\n").unwrap();
+    let start = Instant::now();
+    let limit = timeouts.request + Duration::from_millis(500);
+    loop {
+        let result = client.write_all(b"x");
+        assert!(
+            start.elapsed() < limit,
+            "sender still connected after {limit:?}"
+        );
+        if let Err(e) = result {
+            use std::io::ErrorKind;
+            assert!(
+                matches!(
+                    e.kind(),
+                    ErrorKind::BrokenPipe
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::NotConnected
+                ),
+                "expected peer closure, got {e}"
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// At most one leading blank line before a request is tolerated; two or more (including a 32 KiB

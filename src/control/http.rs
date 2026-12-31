@@ -29,8 +29,11 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod reply;
+
 use super::{Api, Backend, MAX_BODY_BYTES};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use reply::{reject, remaining_until, respond, MIN_SOCKET_TIMEOUT};
+use std::io::{self, BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -51,9 +54,6 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Whole-response write deadline.
 const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Floor applied to non-zero timeouts so sub-millisecond durations never truncate to zero on Unix.
-const MIN_SOCKET_TIMEOUT: Duration = Duration::from_millis(1);
-
 /// Timeouts enforced on each control connection.
 ///
 /// A fresh or unauthenticated connection gets a short [`Timeouts::first_request`] wait (2 s by
@@ -74,7 +74,7 @@ const MIN_SOCKET_TIMEOUT: Duration = Duration::from_millis(1);
 pub struct Timeouts {
     /// Wait for the first byte of a request on a new or unauthenticated connection.
     pub first_request: Duration,
-    /// Whole-request deadline (headers and body) from the first byte of a request.
+    /// Time from the first byte to read the request, including any early rejection and drain.
     pub request: Duration,
     /// Keep-alive idle wait between requests on an authenticated connection.
     pub idle: Duration,
@@ -306,62 +306,6 @@ impl Drop for ControlServer {
     }
 }
 
-/// The reason phrase of a status code.
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        413 => "Payload Too Large",
-        _ => "Internal Server Error",
-    }
-}
-
-/// Remaining budget until `deadline`, or a `TimedOut` error once expired.
-fn remaining_until(deadline: Instant) -> io::Result<Duration> {
-    let rem = deadline.saturating_duration_since(Instant::now());
-    if rem.is_zero() {
-        return Err(io::Error::new(io::ErrorKind::TimedOut, "deadline exceeded"));
-    }
-    Ok(rem.max(MIN_SOCKET_TIMEOUT))
-}
-
-/// Write one JSON response within `write_timeout` total wall time.
-fn respond(
-    stream: &TcpStream,
-    status: u16,
-    body: &str,
-    keep_alive: bool,
-    write_timeout: Duration,
-) -> io::Result<()> {
-    let reply = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n{body}",
-        reason(status),
-        body.len(),
-        if keep_alive { "keep-alive" } else { "close" }
-    );
-    let bytes = reply.as_bytes();
-    let deadline = Instant::now() + write_timeout;
-    let mut written = 0usize;
-    let mut out = stream;
-    while written < bytes.len() {
-        stream.set_write_timeout(Some(remaining_until(deadline)?))?;
-        match out.write(&bytes[written..]) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "failed to write response",
-                ))
-            }
-            Ok(n) => written += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    stream.set_write_timeout(Some(remaining_until(deadline)?))?;
-    out.flush()
-}
-
 /// Outcome of reading one line of the HTTP head.
 enum HeadLine {
     /// Clean EOF before any bytes of this line.
@@ -487,6 +431,15 @@ fn serve<B: Backend>(
     timeouts: Timeouts,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
+    let bad_request = |message: &str, deadline| {
+        reject(
+            stream,
+            400,
+            &super::error_json(message),
+            timeouts.write,
+            deadline,
+        )
+    };
     let mut authenticated = false;
     while !stop.load(Ordering::Relaxed) {
         let wait_first = if authenticated {
@@ -509,35 +462,17 @@ fn serve<B: Backend>(
             )? {
                 HeadLine::Eof => return Ok(()),
                 HeadLine::TooLarge => {
-                    return respond(
-                        stream,
-                        400,
-                        &super::error_json("request head too large"),
-                        false,
-                        timeouts.write,
-                    );
+                    return bad_request("request head too large", deadline);
                 }
                 HeadLine::InvalidUtf8 => {
-                    return respond(
-                        stream,
-                        400,
-                        &super::error_json("malformed request"),
-                        false,
-                        timeouts.write,
-                    );
+                    return bad_request("malformed request", deadline);
                 }
                 HeadLine::Line(line) => {
                     if line == "\r\n" || line == "\n" {
                         if head.is_empty() {
                             leading_blanks += 1;
                             if leading_blanks > MAX_LEADING_BLANK_LINES {
-                                return respond(
-                                    stream,
-                                    400,
-                                    &super::error_json("too many leading blank lines"),
-                                    false,
-                                    timeouts.write,
-                                );
+                                return bad_request("too many leading blank lines", deadline);
                             }
                             continue;
                         }
@@ -547,19 +482,12 @@ fn serve<B: Backend>(
                 }
             }
         }
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + timeouts.request);
         let request_line = head[0].trim_end();
         let mut parts = request_line.split(' ');
         let (Some(method), Some(target), Some(version)) =
             (parts.next(), parts.next(), parts.next())
         else {
-            return respond(
-                stream,
-                400,
-                &super::error_json("malformed request"),
-                false,
-                timeouts.write,
-            );
+            return bad_request("malformed request", deadline);
         };
         let mut token = None;
         let mut length = 0usize;
@@ -573,37 +501,24 @@ fn serve<B: Backend>(
                 "x-icebridge-token" if token.is_none() => token = Some(value.to_string()),
                 "content-length" => match value.parse() {
                     Ok(n) => length = n,
-                    Err(_) => {
-                        return respond(
-                            stream,
-                            400,
-                            &super::error_json("invalid Content-Length"),
-                            false,
-                            timeouts.write,
-                        )
-                    }
+                    Err(_) => return bad_request("invalid Content-Length", deadline),
                 },
                 "connection" => {
                     let v = value.to_ascii_lowercase();
                     close = v.contains("close") || (close && !v.contains("keep-alive"));
                 }
                 "transfer-encoding" => {
-                    return respond(
-                        stream,
-                        400,
-                        &super::error_json("chunked requests are not supported"),
-                        false,
-                        timeouts.write,
-                    )
+                    return bad_request("chunked requests are not supported", deadline)
                 }
                 _ => {}
             }
         }
         if length > MAX_BODY_BYTES {
             if let Err((status, json)) = api.authorize(target, token.as_deref(), length) {
-                return respond(stream, status, &json, false, timeouts.write);
+                return reject(stream, status, &json, timeouts.write, deadline);
             }
         }
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + timeouts.request);
         let body = if length == 0 {
             Vec::new()
         } else {
@@ -619,7 +534,13 @@ fn serve<B: Backend>(
         if proves_auth(target, status) {
             authenticated = true;
         }
-        respond(stream, status, &json, !close, timeouts.write)?;
+        respond(
+            stream,
+            status,
+            &json,
+            !close,
+            Instant::now() + timeouts.write,
+        )?;
         if close {
             return Ok(());
         }

@@ -12,6 +12,8 @@
   - FrostWire Desktop can launch an embedded relay with its Java identity,
     discover both bound ports and receive searches in its own consumer queue.
     The child stops when its parent exits on macOS, Linux and Windows.
+  - Control server error replies are less likely to be cut short when the
+    client is still sending the request.
   - GET /events now returns recent control activity with filters. Local
     delivery, lookup fields and control errors follow the Java client contract.
   - A flood of packets from one address no longer uses up the whole node's
