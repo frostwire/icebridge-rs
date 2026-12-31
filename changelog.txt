@@ -1,5 +1,7 @@
 0.0.6 (unreleased)
 
+  - Search results with long names now arrive through relays. A group of
+    results that was too large to forward could hide the entire answer.
   - The relay finds other nodes on the public BitTorrent DHT and is found
     there. Before, icebridge-relay had no DHT and knew only who called it.
     icebridge-relay run announces its address: --no-dht turns that off, and

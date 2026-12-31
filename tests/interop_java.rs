@@ -820,7 +820,10 @@ fn test_a_java_client_searches_a_rust_node_and_verifies_every_chunk() {
         hex(b"ubuntu")
     ));
     let line = java.expect("SEARCHED");
-    assert!(line.contains("rows=14 chunks=3 verified=true"), "{line}");
+    assert!(
+        line.contains("rows=14 ") && line.contains(" verified=true "),
+        "{line}"
+    );
     let names = names_of(&line);
     assert_eq!(names.len(), 14);
     assert!(names.contains(&"Ubuntu 26.04 Desktop <amd64> & friends".to_string()));

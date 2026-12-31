@@ -23,7 +23,7 @@ pub const REQUEST_VERSION: i32 = 3;
 pub const MAX_PATH_LENGTH: usize = 8;
 /// Most rows a request may ask for, and a response may carry in all chunks.
 pub const MAX_LIMIT: i32 = 100;
-/// Rows per response chunk the FrostWire responder uses.
+/// Maximum rows per outgoing search chunk.
 pub const DEFAULT_STREAM_CHUNK_SIZE: usize = 5;
 /// Most chunks of one response stream.
 pub const MAX_STREAM_CHUNKS: i32 = 128;
@@ -445,8 +445,9 @@ impl SearchResponse {
         r
     }
 
-    /// Split `rows` into signed chunks of [`DEFAULT_STREAM_CHUNK_SIZE`] rows (one signed response
-    /// when they fit in one chunk), the way FrostWire's responder streams them.
+    /// Sign chunks of up to [`DEFAULT_STREAM_CHUNK_SIZE`] rows within the relay budget.
+    /// A row too large to relay travels alone for direct delivery. An empty answer
+    /// produces one final chunk.
     ///
     /// ```
     /// use icebridge::app::search::{Row, SearchResponse};
@@ -461,30 +462,32 @@ impl SearchResponse {
     /// ```
     #[must_use]
     pub fn stream(identity: &Identity, nonce: &[u8], timestamp: i64, rows: Vec<Row>) -> Vec<Self> {
-        if rows.len() <= DEFAULT_STREAM_CHUNK_SIZE {
-            return vec![Self::sign(
-                identity,
-                nonce.to_vec(),
-                timestamp,
-                rows,
-                0,
-                true,
-            )];
+        // Reserve the widest index and flag. An unpadded base64 signature has fixed width.
+        let mut candidate = Self {
+            version: RESPONSE_VERSION,
+            nonce: nonce.to_vec(),
+            timestamp,
+            rows: Vec::new(),
+            signature: [0; 64],
+            chunk_index: MAX_STREAM_CHUNKS - 1,
+            final_chunk: false,
+        };
+        let sign =
+            |rows, index, last| Self::sign(identity, nonce.to_vec(), timestamp, rows, index, last);
+        let mut chunks = Vec::new();
+        for row in rows {
+            candidate.rows.push(row);
+            let count = candidate.rows.len();
+            if count > DEFAULT_STREAM_CHUNK_SIZE
+                || (count > 1 && candidate.to_json().len() > super::catalog::PAGE_BUDGET_BYTES)
+            {
+                let next = candidate.rows.split_off(count - 1);
+                let full = std::mem::replace(&mut candidate.rows, next);
+                chunks.push(sign(full, chunks.len() as i32, false));
+            }
         }
-        let total = rows.len().div_ceil(DEFAULT_STREAM_CHUNK_SIZE);
-        rows.chunks(DEFAULT_STREAM_CHUNK_SIZE)
-            .enumerate()
-            .map(|(i, c)| {
-                Self::sign(
-                    identity,
-                    nonce.to_vec(),
-                    timestamp,
-                    c.to_vec(),
-                    i as i32,
-                    i == total - 1,
-                )
-            })
-            .collect()
+        chunks.push(sign(candidate.rows, chunks.len() as i32, true));
+        chunks
     }
 
     /// Whether the chunk is within the stream bounds the Java builder enforces.

@@ -27,7 +27,7 @@ pub const PAGE_VERSION: i32 = 2;
 pub const MAX_PAGES: i32 = 64;
 /// Longest torrent name in a catalog row, in UTF-16 units (longer names are cut with an ellipsis).
 pub const MAX_NAME_CHARS: usize = 180;
-/// Bytes one page may use: a relay payload minus the IBP1 header and a little slack.
+/// JSON budget for catalog pages and search chunks, reserving the IBP1 header and 16 spare bytes.
 pub const PAGE_BUDGET_BYTES: usize = relay::MAX_APP_PAYLOAD - mesh::HEADER_LENGTH - 16;
 /// Largest manifest page a browser accepts.
 pub const MAX_MANIFEST_BYTES: usize = super::search::MAX_STREAM_BYTES;

@@ -16,7 +16,7 @@ use icebridge::app::service::{
 };
 use icebridge::identity::Identity;
 use icebridge::registry::{PeerRecord, Role};
-use icebridge::wire::{mesh, node_meta};
+use icebridge::wire::{mesh, node_meta, relay};
 use std::collections::HashMap;
 
 const NOW_MS: u64 = 1_000_000;
@@ -1160,9 +1160,8 @@ fn test_a_forwarded_answer_counts_only_when_all_its_rows_name_the_signer() {
     );
 }
 
-/// Send `payload` from `holder` to `client` over a simulated mesh of `forwarders` hops and return
-/// the source key the client's node reports.
-fn relayed_source(holder: u8, client: u8, forwarders: &[u8], payload: &[u8]) -> [u8; 32] {
+/// Each node knows only the next hop on the way to the client.
+fn answer_path(holder: u8, client: u8, forwarders: &[u8]) -> (Sim, usize, usize) {
     let mut sim = Sim::new(31);
     let path: Vec<usize> = std::iter::once(&holder)
         .chain(forwarders)
@@ -1181,10 +1180,16 @@ fn relayed_source(holder: u8, client: u8, forwarders: &[u8], payload: &[u8]) -> 
             assert!(n.registry_mut().register(record, h.wall_ms));
         });
     }
-    let target = sim.public(path[path.len() - 1]);
-    assert!(sim.with(path[0], |n, h| n.deliver(h, &target, payload)));
+    (sim, path[0], path[path.len() - 1])
+}
+
+/// Send a signed answer through the mesh and return the source the client sees.
+fn relayed_source(holder: u8, client: u8, forwarders: &[u8], payload: &[u8]) -> [u8; 32] {
+    let (mut sim, start, end) = answer_path(holder, client, forwarders);
+    let target = sim.public(end);
+    assert!(sim.with(start, |n, h| n.deliver(h, &target, payload)));
     sim.run_for(3_000);
-    let received = sim.received(path[path.len() - 1]);
+    let received = sim.received(end);
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].1, payload);
     received[0].0
@@ -1207,4 +1212,89 @@ fn test_a_relayed_answer_is_accepted_although_its_source_is_the_last_forwarder()
         assert_eq!(source, *key(forwarders[forwarders.len() - 1]).public());
         assert_eq!(responders(&mut client, source, &answer), [*target.public()]);
     }
+}
+
+fn search_answer(names: &[String]) -> (Service<Index>, Vec<Outbound>) {
+    let index = Index {
+        torrents: names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| torrent(i as u8, name))
+            .collect(),
+        ..Index::default()
+    };
+    let mut client = service(1, Index::default(), config());
+    let mut server = service(2, index, config());
+    client
+        .search("ubuntu", 25, 1, &[*server.public()], NOW_MS, WALL, 10_000)
+        .unwrap();
+    let request = client.take_outbound().pop().unwrap();
+    server.on_message(client.public(), &request.payload, NOW_MS, WALL);
+    (client, server.take_outbound())
+}
+
+fn assert_answer(client: &mut Service<Index>, names: &[String]) {
+    let events = client.take_events();
+    let [Event::SearchResults { rows, .. }] = events.as_slice() else {
+        panic!("expected one complete answer, got {events:?}");
+    };
+    assert!(rows.iter().map(|r| &r.name).eq(names));
+}
+
+fn long_names(c: char) -> Vec<String> {
+    (0..25)
+        .map(|i| format!("Ubuntu {i:02} {}", c.to_string().repeat(50)))
+        .collect()
+}
+
+/// The relay limit applies after JSON escaping and UTF-8 encoding.
+#[test]
+fn test_search_envelopes_fit_the_relay() {
+    for c in ['a', '&', '界'] {
+        let names = long_names(c);
+        let (mut client, answer) = search_answer(&names);
+        for msg in answer {
+            let size = msg.payload.len();
+            assert!(
+                size <= relay::MAX_APP_PAYLOAD,
+                "search envelope is {size} bytes"
+            );
+            client.on_message(key(2).public(), &msg.payload, NOW_MS, WALL);
+        }
+        assert_answer(&mut client, &names);
+    }
+}
+
+fn deliver_answer(names: &[String], forwarders: &[u8]) -> usize {
+    let (mut client, answer) = search_answer(names);
+    let (mut sim, start, end) = answer_path(2, 1, forwarders);
+    for msg in &answer {
+        sim.with(start, |n, h| n.deliver(h, &msg.target, &msg.payload));
+    }
+    sim.run_for(3_000);
+    for (source, payload) in sim.received(end) {
+        client.on_message(source, payload, NOW_MS, WALL);
+    }
+    assert_answer(&mut client, names);
+    answer.len()
+}
+
+/// The holder can reach the searcher only through a forwarder.
+#[test]
+fn test_search_answer_through_a_forwarder() {
+    deliver_answer(&long_names('a'), &[7]);
+}
+
+/// A row larger than a relay frame still travels over a direct session.
+#[test]
+fn test_search_answer_with_an_oversized_row() {
+    let names = [
+        format!("Ubuntu {}", "a".repeat(1000)),
+        "Ubuntu short".into(),
+    ];
+    assert_eq!(
+        deliver_answer(&names, &[]),
+        2,
+        "send the oversized row alone"
+    );
 }
