@@ -6,14 +6,18 @@ cd "$(dirname "$0")/.."
 COVERAGE_FLOOR="${COVERAGE_FLOOR:-95}"
 
 cargo fmt --check
+# Audit before Clippy can update either lockfile. CI always runs the audit.
+if command -v cargo-deny >/dev/null 2>&1; then
+  make deny
+else
+  echo "gates: cargo-deny not installed, skipping (cargo install cargo-deny)"
+fi
 cargo clippy --all-targets -- -D warnings
 # the fuzz harnesses are test code and live in their own workspace
 if [ -f fuzz/Cargo.toml ]; then
   cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 fi
 cargo test
-# dependency policy (deny.toml); skipped when cargo-deny is not installed (CI always runs it)
-if command -v cargo-deny >/dev/null 2>&1; then cargo deny --locked check; else echo "gates: cargo-deny not installed, skipping (cargo install cargo-deny)"; fi
 # the DHT is on by default: the crate and the relay must build and run without it too
 cargo clippy --all-targets --no-default-features -- -D warnings
 cargo test --no-default-features --test test_miner_and_binary

@@ -1,6 +1,5 @@
-# cargo-deny policy for icebridge-rs. Run locally with `tools/gates.sh (or `cargo deny --locked check`)`; CI runs the
-# same command in .github/workflows/audit.yml. skills/engineering-pipeline explains
-# the policy and how to change it.
+# Local gates and CI run `make deny`. The root workspace uses the full policy.
+# The fuzz workspace uses only the advisory and source checks.
 
 [graph]
 # Check every platform and every feature: a dependency that only builds on

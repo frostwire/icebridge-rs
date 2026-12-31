@@ -53,5 +53,9 @@ success immediately. File alignment affects these deltas. See the
 
 ## Policy
 
-`deny.toml` is the dependency policy (RustSec advisories, licenses, duplicates, sources); CI runs
-`cargo deny` on every push and daily, and Dependabot opens weekly update pull requests (`.github/dependabot.yml`).
+`make deny` checks both workspaces for RustSec advisories and unknown sources.
+It fails if either lockfile needs updating. The root workspace also gets the
+license, ban and duplicate checks in `deny.toml`.
+
+CI runs the audit on pushes to master, pull requests and a daily schedule.
+Dependabot opens weekly update pull requests (`.github/dependabot.yml`).

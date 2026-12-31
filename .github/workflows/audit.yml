@@ -1,9 +1,7 @@
 name: Audit
 
-# Dependency policy: RustSec advisories, licenses, banned and duplicate crates and
-# allowed sources, all from deny.toml. It also runs daily because an advisory can
-# land against a dependency that has not changed. Reproduce locally with
-# `cargo deny --locked check` (cargo install cargo-deny).
+# Run `make deny` locally to audit both workspaces. The daily run catches
+# new advisories even when neither lockfile changes.
 on:
   push:
     branches: [master]
@@ -26,4 +24,4 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.20.2
-      - run: cargo deny --locked check
+      - run: make deny

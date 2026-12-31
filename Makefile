@@ -1,5 +1,5 @@
 # Makefile for icebridge-rs. The commit gates live in tools/gates.sh; this adds formal verification.
-.PHONY: help gates msrv release verify
+.PHONY: help gates deny msrv release verify
 
 default: help
 CARGO_CMD=/usr/bin/env cargo
@@ -15,6 +15,12 @@ help: ## List the targets
 
 gates: ## The commit gates (tools/gates.sh: fmt, clippy, tests, deny, docs, coverage)
 	./tools/gates.sh
+
+# libfuzzer-sys also requires NCSA and never ships, so skip fuzz license checks
+# without widening the license allowlist for the root workspace.
+deny: ## Audit the root workspace and check fuzz advisories and sources
+	cargo deny --locked check
+	cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories sources
 
 msrv: ## Type-check with the oldest Rust that Cargo.toml promises (needs that toolchain)
 	${CARGO_CMD} +$(MSRV) check --all-targets --all-features --locked
