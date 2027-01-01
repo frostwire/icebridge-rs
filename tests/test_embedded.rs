@@ -1,11 +1,14 @@
 //! Desktop and standalone relay processes, saved identities and consumer queues.
 mod common;
-use common::vectors::{list, load, s, unhex};
+use common::{
+    http::request,
+    vectors::{list, load, s, unhex},
+};
 use icebridge::{b64::encode_url, identity_file::IdentityFile};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read},
     net::TcpStream,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -90,34 +93,6 @@ fn launch(dir: &Fixture, role: &str) -> (Running, u16) {
         .read_line(&mut line)
         .unwrap();
     (proc, port(&line))
-}
-fn request(port: u16, path: &str, body: Value, auth: bool, status: u16) -> Value {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .unwrap();
-    let (method, text) = if body.is_null() {
-        ("GET", String::new())
-    } else {
-        ("POST", body.to_string())
-    };
-    let header = if auth {
-        "X-IceBridge-Token: fixture\r\n"
-    } else {
-        ""
-    };
-    write!(
-        stream,
-        "{method} {path} HTTP/1.0\r\n{header}Content-Length: {}\r\n\r\n{text}",
-        text.len()
-    )
-    .unwrap();
-    let mut reply = String::new();
-    stream.read_to_string(&mut reply).unwrap();
-    assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
-    let v: Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(v["ok"], status == 200);
-    v["data"].clone()
 }
 
 #[test]
@@ -278,7 +253,10 @@ fn startup_errors_never_announce() {
     dir.saved();
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = busy.local_addr().unwrap().port().to_string();
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp_port = udp.local_addr().unwrap().port().to_string();
     for pair in [
+        ["--rudp-port", &udp_port],
         ["--role", "bad"],
         ["--rudp-port", "65536"],
         ["--relay-port", "-1"],
@@ -287,15 +265,44 @@ fn startup_errors_never_announce() {
         ["--auth-token", "example-value"],
         ["--control-public", "yes"],
     ] {
-        let out = command("CLIENT")
-            .current_dir(&dir.0)
-            .args(pair)
-            .output()
+        let mut child = Running(
+            command("CLIENT")
+                .current_dir(&dir.0)
+                .args(pair)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "relay parked on {pair:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!status.success());
+        assert_eq!(child.0.stdout.take().unwrap().read(&mut [0]).unwrap(), 0);
+        let mut error = String::new();
+        child
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut error)
             .unwrap();
-        assert!(!out.status.success());
-        assert!(out.stdout.is_empty());
-        assert!(!out.stderr.is_empty());
-        assert!(!String::from_utf8_lossy(&out.stderr).contains("example-value"));
+        assert!(!error.is_empty());
+        if pair[0] == "--control-http-port" {
+            assert!(error.starts_with("icebridge-relay "));
+        }
+        if pair == ["--rudp-port", &udp_port] {
+            assert!(error.starts_with("cannot start: "), "{error}");
+        }
+        assert!(!error.contains("example-value"));
     }
 }
 

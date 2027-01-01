@@ -32,10 +32,11 @@
 mod reply;
 
 use super::{Api, Backend, MAX_BODY_BYTES};
+use mio::{Events, Interest, Poll, Token, Waker};
 use reply::{reject, remaining_until, respond, MIN_SOCKET_TIMEOUT};
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -138,6 +139,8 @@ impl Timeouts {
 pub struct ControlServer {
     /// The bound address.
     addr: SocketAddr,
+    /// Interrupt the listener wait without opening a socket during shutdown.
+    wake: Waker,
     /// Set to stop.
     stop: Arc<AtomicBool>,
     /// Wake waiting polls even if the accept thread cannot be reached.
@@ -152,7 +155,7 @@ impl ControlServer {
     ///
     /// # Errors
     ///
-    /// The address could not be bound, or it is public and `allow_public` is false.
+    /// The address is disallowed, or the listener, shutdown wakeup or thread could not start.
     ///
     /// ```
     /// use icebridge::control::http::ControlServer;
@@ -185,7 +188,7 @@ impl ControlServer {
     ///
     /// # Errors
     ///
-    /// The address could not be bound, or it is public and `allow_public` is false.
+    /// The address is disallowed, or the listener, shutdown wakeup or thread could not start.
     ///
     /// ```
     /// use icebridge::control::http::{ControlServer, Timeouts};
@@ -222,42 +225,78 @@ impl ControlServer {
         let timeouts = timeouts.normalized();
         let listener = TcpListener::bind(addr)?;
         let bound = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
+        let mut listener = mio::net::TcpListener::from_std(listener);
+        let mut poll = Poll::new()?;
+        poll.registry()
+            .register(&mut listener, Token(0), Interest::READABLE)?;
+        let wake = Waker::new(poll.registry(), Token(1))?;
         let stop = Arc::new(AtomicBool::new(false));
         let queue = Arc::clone(&api.queue);
         let api = Arc::new(api);
-        let active = Arc::new(AtomicUsize::new(0));
+        // Workers own their streams. Weak references let shutdown interrupt reads
+        // without keeping completed HTTP/1.0 connections open.
+        let mut workers: Vec<(std::sync::Weak<TcpStream>, JoinHandle<()>)> = Vec::new();
         let stop_flag = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
             .name("icebridge-control".into())
             .spawn(move || {
+                let mut events = Events::with_capacity(2);
                 while !stop_flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             if stop_flag.load(Ordering::Relaxed) {
                                 break;
                             }
-                            if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                                active.fetch_sub(1, Ordering::SeqCst);
-                                continue; // dropped: the client sees a closed connection
+                            let stream = TcpStream::from(stream);
+                            if stream.set_nonblocking(false).is_err() {
+                                continue;
+                            }
+                            if workers.len() == MAX_CONNECTIONS {
+                                for i in (0..workers.len()).rev() {
+                                    if workers[i].1.is_finished() {
+                                        let _ = workers.swap_remove(i).1.join();
+                                    }
+                                }
+                                if workers.len() == MAX_CONNECTIONS {
+                                    continue;
+                                }
                             }
                             let (api, stop) = (Arc::clone(&api), Arc::clone(&stop_flag));
-                            let done = Arc::clone(&active);
-                            let spawned = std::thread::Builder::new()
+                            let stream = Arc::new(stream);
+                            let socket = Arc::downgrade(&stream);
+                            if let Ok(worker) = std::thread::Builder::new()
                                 .name("icebridge-control-conn".into())
                                 .spawn(move || {
                                     let _ = serve(&stream, &*api, &stop, timeouts);
-                                    done.fetch_sub(1, Ordering::SeqCst);
-                                });
-                            if spawned.is_err() {
-                                active.fetch_sub(1, Ordering::SeqCst);
+                                })
+                            {
+                                workers.push((socket, worker));
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            // Drain accepts before sleeping. Either readiness or shutdown wakes us.
+                            if let Err(e) = poll.poll(&mut events, None) {
+                                if e.kind() != io::ErrorKind::Interrupted {
+                                    break;
+                                }
                             }
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(20)),
                     }
                 }
+                drop(listener);
+                for (socket, worker) in workers {
+                    if let Some(stream) = socket.upgrade() {
+                        // Leave writes open for the final long-poll response.
+                        let _ = stream.shutdown(std::net::Shutdown::Read);
+                    }
+                    let _ = worker.join();
+                }
             })?;
         Ok(Self {
             addr: bound,
+            wake,
             stop,
             queue,
             thread: Some(thread),
@@ -295,11 +334,12 @@ impl Drop for ControlServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.queue.wake_on_shutdown();
-        // Wake blocking accept. If the connection fails, joining could wait forever.
-        let target = crate::runtime::wake_addr(self.addr);
-        if TcpStream::connect_timeout(&target, Duration::from_millis(100)).is_err() {
-            return;
-        }
+        // A signal can interrupt the kernel wake before the event is delivered.
+        while self
+            .wake
+            .wake()
+            .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+        {}
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

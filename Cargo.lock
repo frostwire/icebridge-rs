@@ -379,6 +379,7 @@ dependencies = [
  "ed25519-dalek",
  "frostwire-dht",
  "getrandom",
+ "mio",
  "nix",
  "rustix",
  "serde_json",

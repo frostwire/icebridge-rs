@@ -1,7 +1,12 @@
 //! Desktop launcher options, deliberately separate from standalone operator flags.
-use super::{parent, serve, Failure, Settings};
-use icebridge::{node::Config, registry::Role};
-use std::{net::ToSocketAddrs, path::Path};
+use super::{hex, parent, Failure};
+use icebridge::{
+    control::tokens::Tokens,
+    embedded::{Options, Relay, StartError},
+    identity_file::load_identity,
+    registry::Role,
+};
+use std::{io::Write, net::ToSocketAddrs, path::Path};
 
 /// Options accepted from IceBridgeProcessLauncher.
 const USAGE:&str="usage: icebridge-relay embedded [--rudp-port N] [--relay-port N] [--control-http-port N] [--role CLIENT|FORWARDER|BOTH] [--host HOST] [--identity-file FILE] [--no-dht] [--parent-pid PID] [--auth-tokens-file FILE]";
@@ -61,19 +66,34 @@ pub(super) fn start(args: &[String]) -> Result<(), Failure> {
         .ok()
         .and_then(|mut a| a.next())
         .ok_or(Failure::Usage("cannot resolve --host"))?;
-    let identity = super::files::load_identity(Path::new(identity))?;
-    serve(Settings {
+    let identity =
+        load_identity(Path::new(identity)).map_err(|e| Failure::Runtime(e.to_string()))?;
+    let tokens = Tokens::from_file(tokens.into());
+    if tokens.is_empty() {
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).map_err(|e| Failure::Runtime(e.to_string()))?;
+        tokens
+            .add_runtime_token(&hex(&bytes))
+            .map_err(|e| Failure::Runtime(e.into()))?;
+    }
+    let result = Relay::start(Options {
         identity,
-        cfg: Config::embedded(role),
+        role,
         bind,
-        control_addr: Some(([127, 0, 0, 1], http).into()),
-        tokens: tokens.into(),
-        public: false,
-        verbose: false,
-        ignore_stdin: true,
-        embedded: true,
-        forward_searches: false,
+        control_port: http,
+        tokens,
         shared: relay != 0 && role != Role::Client,
-        discovery: None,
-    })
+    });
+    // The launcher prints its banner only once the UDP node has started.
+    if let Err(StartError::Udp(e)) = result {
+        return Err(Failure::Runtime(format!("cannot start: {e}")));
+    }
+    super::banner();
+    let relay = result.map_err(|e| Failure::Runtime(e.to_string()))?;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "ICEBRIDGE_CONTROL_PORT={}", relay.control_port())
+        .and_then(|()| stdout.flush())
+        .map_err(|e| Failure::Runtime(format!("cannot announce control port: {e}")))?;
+    drop(stdout);
+    super::park()
 }

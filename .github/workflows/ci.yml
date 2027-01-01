@@ -44,6 +44,40 @@ jobs:
       - name: Tests of the CI helper scripts
         run: python3 -m unittest discover -s tests/tools
 
+  jni:
+    name: JNI host and Android
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: jni
+      - run: make jni-clippy
+      - run: make jni-test
+      - name: Locate the runner's Android NDK
+        id: ndk
+        run: |
+          ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK:-}}}"
+          if [[ -d "$ndk/toolchains/llvm" ]]; then
+            echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Android builds skipped because the NDK is unavailable." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: taiki-e/install-action@v2
+        if: steps.ndk.outputs.available == 'true'
+        with:
+          tool: cargo-ndk
+      - name: Link Android libraries at API 26
+        if: steps.ndk.outputs.available == 'true'
+        run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          make jni-android
+          wc -c jni/target/jniLibs/*/libicebridge_jni.so >> "$GITHUB_STEP_SUMMARY"
+
   coverage:
     name: coverage report and floor
     runs-on: ubuntu-24.04

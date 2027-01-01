@@ -1717,3 +1717,82 @@ fn java_lookup_includes_version_and_route_registration() {
         Some(1)
     );
 }
+
+/// Even a keep-alive client must release its backend before shutdown returns.
+#[test]
+fn shutdown_joins_keep_alive_workers() {
+    let (api, backend, _) = api(0);
+    let timeouts = Timeouts {
+        request: Duration::from_secs(60),
+        ..Timeouts::default()
+    };
+    let server =
+        ControlServer::start_with_timeouts("127.0.0.1:0".parse().unwrap(), api, false, timeouts)
+            .unwrap();
+    let mut client = TcpStream::connect(server.local_addr()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    client
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nX-IceBridge-Token: tok\r\n\r\n")
+        .unwrap();
+    // A malformed second request makes the worker send EOF and drain input.
+    // Keep our write half open so only shutdown can finish that read promptly.
+    client.write_all(b"invalid\r\n\r\n").unwrap();
+    let mut replies = String::new();
+    client.read_to_string(&mut replies).unwrap();
+    assert!(replies.starts_with("HTTP/1.1 200") && replies.contains("HTTP/1.1 400"));
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(server);
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(10))
+        .expect("worker still reading");
+    assert_eq!(Arc::strong_count(&backend), 1, "worker still owns backend");
+}
+
+/// Shutdown must wake an idle accept even when no new socket can be opened.
+#[cfg(unix)]
+#[test]
+fn shutdown_without_spare_descriptors() {
+    const CHILD: &str = "ICEBRIDGE_LIMIT_DESCRIPTORS";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"ulimit -n 64 && exec "$1" --exact shutdown_without_spare_descriptors"#,
+                "sh",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let (api, _, _) = api(0);
+    let server = ControlServer::start("127.0.0.1:0".parse().unwrap(), api, false).unwrap();
+    assert!(http(server.local_addr(), "GET /health HTTP/1.0\r\n\r\n").starts_with("HTTP/1.1 200"));
+    let node = spawn(
+        Identity::from_seed(&[1; 32]),
+        Config::default(),
+        "127.0.0.1:0".parse().unwrap(),
+        QueueApp::new(Arc::new(InboundQueue::new())),
+    )
+    .unwrap();
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut files = Vec::new();
+        while let Ok(file) = std::fs::File::open("/dev/null") {
+            files.push(file);
+        }
+        assert!(TcpStream::connect(server.local_addr()).is_err());
+        node.poll();
+        drop(server);
+        node.shutdown();
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(10))
+        .expect("shutdown blocked with no spare descriptors");
+}

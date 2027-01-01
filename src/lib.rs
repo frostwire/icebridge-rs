@@ -32,6 +32,7 @@ pub mod control;
 pub mod dht;
 #[cfg(feature = "dht")]
 pub mod discovery;
+pub mod embedded;
 pub mod host;
 pub mod hostcache;
 pub mod identity;
@@ -50,3 +51,6 @@ mod session;
 #[doc(hidden)]
 pub mod testing;
 pub mod wire;
+
+/// Version of the linked IceBridge library.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

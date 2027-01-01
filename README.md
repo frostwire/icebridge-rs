@@ -125,6 +125,25 @@ Use the Java identity file here. A missing file or empty placeholder triggers mi
 An invalid nonempty file stops startup and stays untouched. See the
 [desktop contract and event filters](docs/INTEROP.md#desktop-child-process).
 
+## Run inside an app
+
+Rust callers can start an [embedded relay](src/embedded.rs) and stop it by calling
+`stop()` or dropping it. For Android 8 and later, install the NDK, cargo-ndk and
+the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. Run
+`make jni-android` and package the ABI folders from `jni/target/jniLibs`.
+Declare the [five native methods](jni/tests/com/frostwire/android/core/IceBridgeNative.java)
+on `com.frostwire.android.core.IceBridgeNative` and load `icebridge_jni` with
+`System.loadLibrary`. The app needs the `INTERNET` permission.
+
+Call `start(identityFile, role, host, udpPort, controlPort, authToken, shared)`
+on a worker thread. Use an app-private `identity.dat` path. A missing or empty
+file triggers mining. A damaged file raises `IOException`. Roles are 0 (client),
+1 (forwarder) and 2 (both). `shared` enables the shared inbox. Use zero for
+either port to let the OS choose, then read `udpPort(handle)` and
+`controlPort(handle)`. Control listens on 127.0.0.1. Send a random token in
+`X-IceBridge-Token` for protected requests. Call `stop(handle)` off the UI
+thread to wait for both ports to be released.
+
 ## The specification
 
 The protocol is documented in the **IceBridge white paper**, in the FrostWire repository:

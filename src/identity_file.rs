@@ -16,6 +16,9 @@
 //! assert_eq!(IdentityFile::decode(&bytes), Some(file));
 //! ```
 
+mod storage;
+pub use storage::{load_identity, mine_seed_file, read_identity};
+
 use crate::identity::Identity;
 use curve25519_dalek::montgomery::MontgomeryPoint;
 

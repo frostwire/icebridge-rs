@@ -1,5 +1,7 @@
 0.0.6 (unreleased)
 
+  - Android apps can start and stop a relay in their own process and reuse
+    its ports immediately.
   - When the peer directory fills up, it drops the least recently active
     peer first, keeping active peers and their keyword digests for searches.
   - With --relay-profile, a busy relay sends fewer packets. On each connection

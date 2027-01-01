@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "icebridge-jni"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "icebridge_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+icebridge = { package = "icebridge-rs", path = "..", default-features = false }
+jni = "0.22"
+
+[profile.release]
+panic = "unwind"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true

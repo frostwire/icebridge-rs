@@ -28,8 +28,6 @@
 mod discover;
 #[path = "relay/embedded.rs"]
 mod embedded;
-#[path = "relay/files.rs"]
-mod files;
 #[path = "relay/parent.rs"]
 mod parent;
 #[path = "relay/search.rs"]
@@ -45,9 +43,8 @@ use icebridge::identity::Identity;
 
 use icebridge::node::{AckPolicy, Config};
 use icebridge::runtime::{spawn, App};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -151,6 +148,28 @@ enum Failure {
     Runtime(String),
 }
 
+/// `mine --bits N --out FILE`: mine an identity and write its seed.
+fn mine_command(args: &[String]) -> Result<(), Failure> {
+    let bits: u32 = match flag_value(args, "--bits", "--bits needs a non-negative integer")? {
+        None => 20,
+        Some(v) => v
+            .parse()
+            .map_err(|_| Failure::Usage("--bits needs a non-negative integer"))?,
+    };
+    let out = flag_value(
+        args,
+        "--out",
+        "usage: icebridge-relay mine --bits N --out FILE",
+    )?
+    .ok_or(Failure::Usage(
+        "usage: icebridge-relay mine --bits N --out FILE",
+    ))?;
+    let identity = icebridge::identity_file::mine_seed_file(out.as_ref(), bits)
+        .map_err(|e| Failure::Runtime(e.to_string()))?;
+    println!("{}", hex(identity.public()));
+    Ok(())
+}
+
 /// Run a node interactively or as a service.
 fn run_command(args: &[String]) -> Result<(), Failure> {
     const USAGE: &str = "usage: icebridge-relay run (--seed FILE | --identity-file FILE) [--forward-searches] [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--ignore-stdin] [--no-dht | --bootstrap] [--control ADDR [--tokens FILE] [--control-public]]";
@@ -163,7 +182,7 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
             .and_then(|t| unhex_seed(&t))
             .map(|seed| Identity::from_seed(&seed))
             .ok_or(Failure::Usage(USAGE))?,
-        (None, Some(path)) => files::read_identity(path.as_ref())
+        (None, Some(path)) => icebridge::identity_file::read_identity(path.as_ref())
             .map_err(|e| Failure::Runtime(format!("cannot load identity: {e}")))?
             .ok_or_else(|| Failure::Runtime("empty identity file".into()))?,
         _ => return Err(Failure::Usage(USAGE)),
@@ -206,73 +225,13 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
     .map(|v| v.parse::<SocketAddr>())
     .transpose()
     .map_err(|_| Failure::Usage("--control needs an address like 127.0.0.1:6891"))?;
-    serve(Settings {
-        identity,
-        forward_searches: args.iter().any(|a| a == "--forward-searches"),
-        cfg,
-        bind,
-        control_addr,
-        verbose,
-        tokens: flag(args, "--tokens")
-            .unwrap_or_else(|| "icebridge-tokens.txt".into())
-            .into(),
-        public: args.iter().any(|a| a == "--control-public"),
-        ignore_stdin: args.iter().any(|a| a == "--ignore-stdin"),
-        embedded: false,
-        shared: true,
-        discovery: discover::requested(args)?,
-    })
-}
-
-/// Validated launch settings shared by both commands.
-struct Settings {
-    /// Signing identity.
-    identity: Identity,
-    /// Serve searches with an empty index.
-    forward_searches: bool,
-    /// Protocol limits.
-    cfg: Config,
-    /// UDP endpoint.
-    bind: SocketAddr,
-    /// Optional HTTP listener.
-    control_addr: Option<SocketAddr>,
-    /// Control credentials.
-    tokens: PathBuf,
-    /// Allow non-loopback control.
-    public: bool,
-    /// Log deliveries.
-    verbose: bool,
-    /// Keep serving after stdin closes.
-    ignore_stdin: bool,
-    /// Desktop announcement and credential policy.
-    embedded: bool,
-    /// An application owns unaddressed polls.
-    shared: bool,
-    /// Meet other nodes on the DHT.
-    discovery: Option<discover::Request>,
-}
-
-/// Bind the node and control API, announce readiness, then own the service guards.
-fn serve(settings: Settings) -> Result<(), Failure> {
-    let Settings {
-        identity,
-        cfg,
-        bind,
-        control_addr,
-        tokens,
-        public,
-        verbose,
-        ignore_stdin,
-        embedded,
-        shared,
-        forward_searches,
-        discovery,
-    } = settings;
+    let forward_searches = args.iter().any(|a| a == "--forward-searches");
+    let public = args.iter().any(|a| a == "--control-public");
+    let ignore_stdin = args.iter().any(|a| a == "--ignore-stdin");
+    let discovery = discover::requested(args)?;
     let queue = Arc::new(InboundQueue::new());
-    queue.set_shared_enabled(shared);
     let control =
         control_addr.map(|_| QueueApp::new(Arc::clone(&queue)).with_identity(*identity.public()));
-    let difficulty = cfg.identity_difficulty;
     let (search, client) = forward_searches
         .then(|| search::service(identity.clone(), difficulty))
         .transpose()?
@@ -289,30 +248,21 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     let sync = client
         .map(|client| search::Sync::start(Arc::clone(&h), client))
         .transpose()?;
-    if !embedded {
-        println!("READY {} {}", hex(h.public()), h.local_addr().port());
-    }
-    eprintln!("icebridge-relay {}. {SUPPORT}", env!("CARGO_PKG_VERSION"));
+    println!("READY {} {}", hex(h.public()), h.local_addr().port());
+    banner();
     let discovery = discovery
         .map(|request| request.start(Arc::clone(&h), identity))
         .transpose()?;
     let control = match control_addr {
         None => None,
         Some(addr) => {
-            let tokens = Arc::new(Tokens::from_file(tokens));
+            let path = flag(args, "--tokens").unwrap_or_else(|| "icebridge-tokens.txt".into());
+            let tokens = Arc::new(Tokens::from_file(path.into()));
             if tokens.is_empty() {
-                if embedded {
-                    let mut bytes = [0; 32];
-                    getrandom::fill(&mut bytes).map_err(|e| Failure::Runtime(e.to_string()))?;
-                    tokens
-                        .add_runtime_token(&hex(&bytes))
-                        .map_err(|e| Failure::Runtime(e.into()))?;
-                } else {
-                    let token = tokens
-                        .generate_and_add()
-                        .map_err(|e| Failure::Runtime(format!("cannot create a token: {e}")))?;
-                    println!("TOKEN {token}");
-                }
+                let token = tokens
+                    .generate_and_add()
+                    .map_err(|e| Failure::Runtime(format!("cannot create a token: {e}")))?;
+                println!("TOKEN {token}");
             }
             let api = Api::new(
                 RuntimeBackend::new(Arc::clone(&h)),
@@ -323,28 +273,14 @@ fn serve(settings: Settings) -> Result<(), Failure> {
 
             let server = ControlServer::start(addr, api, public)
                 .map_err(|e| Failure::Runtime(format!("cannot start the control API: {e}")))?;
-            if embedded {
-                let mut stdout = std::io::stdout().lock();
-                writeln!(
-                    stdout,
-                    "ICEBRIDGE_CONTROL_PORT={}",
-                    server.local_addr().port()
-                )
-                .and_then(|()| stdout.flush())
-                .map_err(|e| Failure::Runtime(format!("cannot announce control port: {e}")))?;
-            } else {
-                println!("CONTROL {}", server.local_addr());
-            }
+            println!("CONTROL {}", server.local_addr());
             Some(server)
         }
     };
     // Stop the application workers before shutting down the node.
     let services = (control, discovery, sync);
     if ignore_stdin {
-        // park can wake spuriously. Only process termination stops a service.
-        loop {
-            std::thread::park();
-        }
+        park();
     }
     let mut sink = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut sink);
@@ -360,10 +296,24 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Print the service version and support address.
+fn banner() {
+    eprintln!("icebridge-relay {}. {SUPPORT}", env!("CARGO_PKG_VERSION"));
+}
+
+/// Keep service guards alive until process termination.
+fn park() -> ! {
+    // park can wake spuriously. Only process termination stops a service.
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Dispatch the command.
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("mine") => files::mine_command(&args),
+        Some("mine") => mine_command(&args),
         Some("embedded") => embedded::start(&args[1..]),
         Some("run") => run_command(&args),
         _ => Err(Failure::Usage(

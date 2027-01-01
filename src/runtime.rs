@@ -34,11 +34,12 @@ use crate::registry::PeerRecord;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Reach a wildcard listener through loopback of the same address family.
-pub(crate) fn wake_addr(mut addr: SocketAddr) -> SocketAddr {
+fn wake_addr(mut addr: SocketAddr) -> SocketAddr {
     if addr.ip().is_unspecified() {
         addr.set_ip(if addr.is_ipv4() {
             std::net::Ipv4Addr::LOCALHOST.into()
@@ -166,6 +167,8 @@ pub struct Status {
 pub struct Handle {
     /// Commands to the thread.
     tx: Sender<Command>,
+    /// Share the bound socket so a wake needs no free descriptor or ephemeral port.
+    socket: Arc<UdpSocket>,
     /// The bound address, used to wake the thread.
     addr: SocketAddr,
     /// The node's key.
@@ -205,13 +208,7 @@ impl Handle {
 
     /// Wake the thread: a one-byte datagram the node discards.
     fn wake(&self) {
-        let target = wake_addr(self.addr);
-        // Sent from the target's own address: Windows does not deliver from loopback to a LAN address.
-        let mut local = target;
-        local.set_port(0);
-        if let Ok(s) = UdpSocket::bind(local) {
-            let _ = s.send_to(&[0], target);
-        }
+        let _ = self.socket.send_to(&[0], wake_addr(self.addr));
     }
 
     /// Run a command and wait for its answer; `None` when the thread is gone.
@@ -440,15 +437,17 @@ pub fn spawn<A: App>(
     bind: SocketAddr,
     app: A,
 ) -> io::Result<Handle> {
-    let socket = UdpSocket::bind(bind)?;
+    let socket = Arc::new(UdpSocket::bind(bind)?);
+    let receiver = Arc::clone(&socket);
     let addr = socket.local_addr()?;
     config.local_addr = Some(addr);
     let public = *identity.public();
     let (tx, rx) = channel();
     let thread = std::thread::Builder::new()
         .name("icebridge-node".into())
-        .spawn(move || run(Node::new(identity, config), &socket, &rx, app))?;
+        .spawn(move || run(Node::new(identity, config), &receiver, &rx, app))?;
     Ok(Handle {
+        socket,
         tx,
         addr,
         public,
