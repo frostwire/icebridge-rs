@@ -1,5 +1,8 @@
 0.0.6 (unreleased)
 
+  - A message for a peer that is gone no longer blocks the sender. The relay
+    used to stay silent, so the sender repeated it up to five times, later
+    messages waited behind it, and the connection was lost.
   - With --forward-searches, a standalone relay forwards each signed search
     to up to 32 peers, reserving a quarter of the slots for peers whose
     keyword digests match. It can keep a Java relay's identity with

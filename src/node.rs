@@ -226,6 +226,8 @@ pub struct Metrics {
     pub bytes_out: u64,
     /// HELLOs refused (rate limit, proof of work, table full).
     pub hello_rejected: u64,
+    /// Relay frames acknowledged and dropped, because nobody could take them.
+    pub relay_dropped: u64,
 }
 
 /// State of a handshake started with [`Node::probe`].
@@ -2044,25 +2046,39 @@ impl Node {
                 Some(n) => Some(n),
                 None => addr.and_then(|a| self.connect_session(host, a, Some(target))),
             };
-            let next = some_or!(next, false);
+            let next = some_or!(next, self.drop_relay());
             let mut resp = [0u8; 32 + relay::MAX_APP_PAYLOAD];
             resp[..32].copy_from_slice(&source);
             resp[32..32 + app.len()].copy_from_slice(app);
-            return self.queue_reliable(
+            if self.queue_reliable(
                 host,
                 next,
                 PacketType::RelayResponse,
                 &resp[..32 + app.len()],
-            );
+            ) {
+                return true;
+            }
+            // A peer that is there makes room as it acknowledges: let the sender try again.
+            let peer_is_there = self.sessions.get(&next).is_some_and(|s| s.authenticated);
+            return !(peer_is_there && self.can_queue(None, 1, 0)) && self.drop_relay();
         }
-        frame.hop_ttl() > 0
+        let forwarded = frame.hop_ttl() > 0
             && self.forward(
                 host,
                 &target,
                 app,
                 i32::from(frame.hop_ttl()) - 1,
                 Some(sender),
-            )
+            );
+        forwarded || self.drop_relay()
+    }
+
+    /// Accept a relay frame that has nowhere to go. Refusing it would bring it back up to five
+    /// times, hold up everything the sender queued behind it, for whatever target, and then end
+    /// the sender's session.
+    fn drop_relay(&mut self) -> bool {
+        self.metrics.relay_dropped += 1;
+        true
     }
 
     /// Flood a payload for `target` to up to `fanout` forwarders; true when one took it.
@@ -2082,11 +2098,14 @@ impl Node {
             seed ^= seed << 17;
             (seed % (n as u64).max(1)) as usize
         };
+        // Two more than needed: this node and the sender may be among them.
+        let fanout = self.cfg.mesh_fanout.min(96);
         let picks: Vec<(Option<SocketAddr>, [u8; 32])> = self
             .registry
-            .lookup_forwarders(self.cfg.mesh_fanout.min(96), &mut rnd)
+            .lookup_forwarders(fanout + 2, &mut rnd)
             .into_iter()
             .filter(|p| p.public != me && Some(p.public) != exclude)
+            .take(fanout)
             .map(|p| (p.socket_addr(), p.public))
             .collect();
         let mut accepted = 0;

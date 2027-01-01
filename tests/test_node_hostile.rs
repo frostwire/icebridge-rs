@@ -4,6 +4,7 @@ mod common;
 
 use common::{addr, easy, plain, RawPeer, Sim};
 use icebridge::node::Config;
+use icebridge::registry::{PeerRecord, Role};
 use icebridge::wire::packet::PacketType;
 use icebridge::wire::relay;
 use std::net::SocketAddr;
@@ -90,6 +91,73 @@ fn test_spoofed_relay_source_is_refused() {
         &peer.protected(PacketType::Relay, 1, 0, &frame[..len]),
     );
     assert_eq!(sim.received(n).len(), 1);
+}
+
+/// A frame nobody can take would otherwise be sent six times, hold up everything behind it and
+/// then cost the sender its association.
+#[test]
+fn test_undeliverable_relay_frames_do_not_block_the_sender() {
+    let (mut sim, n, peer) = setup();
+    let gone = [88; 32];
+    let nobody = addr(90, 6889);
+    sim.with(n, |node, h| {
+        let record = PeerRecord::new(
+            gone,
+            nobody.ip().to_string(),
+            nobody.port(),
+            Role::Client,
+            1,
+            None,
+        );
+        assert!(node.registry_mut().register(record, h.wall_ms));
+    });
+    let mut frame = [0u8; 200];
+    let mut seq = 0;
+    // First a target this node does not know, with no forwarder to ask. Then more for one that
+    // never answers than its queue can hold.
+    for (target, count) in [([77; 32], 1), (gone, 600)] {
+        let len = relay::encode(&mut frame, &peer.public(), &target, 3, b"lost").expect("frame");
+        for _ in 0..count {
+            seq += 1;
+            let packet = peer.protected(PacketType::Relay, seq, 0, &frame[..len]);
+            let acked = sim
+                .inject(n, peer.addr, &packet)
+                .iter()
+                .filter_map(|(_, d)| peer.open(d))
+                .any(|(ty, _, ack, _)| ty == PacketType::DataAck && ack == seq);
+            assert!(acked, "frame {seq} was not acknowledged");
+        }
+    }
+    let packet = peer.protected(PacketType::Data, seq + 1, 0, b"still here");
+    sim.inject(n, peer.addr, &packet);
+    assert_eq!(sim.received(n), &[(peer.public(), b"still here".to_vec())]);
+    // The unknown target, and what did not fit: one slot of the 512 is the HELLO.
+    assert_eq!(sim.machines[n].node.metrics().relay_dropped, 1 + 600 - 511);
+}
+
+/// A connected peer that is slow makes room later: its frame must come back, not get lost.
+#[test]
+fn test_relay_frame_for_a_connected_peer_with_a_full_queue_is_refused() {
+    let (mut sim, n, sender) = setup();
+    let mut slow = RawPeer::new(51, addr(51, 7000), 0x1234, sim.public(n));
+    sim.raw_handshake(n, &mut slow, true);
+    let mut frame = [0u8; 200];
+    let len =
+        relay::encode(&mut frame, &sender.public(), &slow.public(), 3, b"next").expect("frame");
+    let mut acked = 0;
+    for seq in 1..=600 {
+        let packet = sender.protected(PacketType::Relay, seq, 0, &frame[..len]);
+        acked = sim
+            .inject(n, sender.addr, &packet)
+            .iter()
+            .filter(|(to, _)| *to == sender.addr)
+            .filter_map(|(_, d)| sender.open(d))
+            .map(|(_, _, ack, _)| ack)
+            .max()
+            .unwrap_or(acked);
+    }
+    assert_eq!(acked, 512);
+    assert_eq!(sim.machines[n].node.metrics().relay_dropped, 0);
 }
 
 #[test]

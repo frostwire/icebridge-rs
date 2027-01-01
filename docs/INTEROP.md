@@ -101,6 +101,17 @@ Rust sender keeps Java's retransmission schedule by default (maintainer decision
 schedule (RTT-based retransmission timeout) would help Rust-to-Java reordering and loss and is a
 candidate for a non-default profile.
 
+## Relay frames nobody can take
+
+When no forwarder takes a frame, or its target does not answer and its queue is full, the frame is
+acknowledged and dropped. Java refuses it without a word. The sender then repeats it up to five
+times, packets behind it wait because they are accepted in order, and in the end the session is
+dropped. The packet format is the same, so Java senders benefit as they are.
+
+Frames with a forged source or a TTL over the limit are still refused. So are frames for a peer
+that is connected but has a full queue, and messages this node's own application has no room for:
+those can succeed when they are sent again.
+
 ## Standalone relay
 
 `run` requires either `--seed FILE` or `--identity-file FILE`. The latter reads a complete
