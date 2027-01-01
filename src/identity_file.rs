@@ -86,7 +86,7 @@ impl IdentityFile {
         }
     }
 
-    /// The signing identity.
+    /// The signing identity with its saved X25519 public key for discovery.
     ///
     /// ```
     /// use icebridge::identity::Identity;
@@ -96,7 +96,9 @@ impl IdentityFile {
     /// ```
     #[must_use]
     pub fn identity(&self) -> Identity {
-        Identity::from_seed(&self.ed25519_seed)
+        let mut identity = Identity::from_seed(&self.ed25519_seed);
+        identity.exchange_public = Some(self.x25519_public());
+        identity
     }
 
     /// The X25519 public key for the stored scalar (the base point times the clamped scalar).
@@ -126,13 +128,13 @@ impl IdentityFile {
     /// ```
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let ed_public = self.identity().public().to_owned();
+        let identity = self.identity();
         let mut out = Vec::with_capacity(200);
         for (prefix, key) in [
             (&ED_PKCS8[..], &self.ed25519_seed),
-            (&ED_X509[..], &ed_public),
+            (&ED_X509[..], identity.public()),
             (&X_PKCS8[..], &self.x25519_secret),
-            (&X_X509[..], &self.x25519_public()),
+            (&X_X509[..], &identity.x25519_public()),
         ] {
             out.extend_from_slice(&((prefix.len() + 32) as u32).to_be_bytes());
             out.extend_from_slice(prefix);
@@ -185,9 +187,10 @@ impl IdentityFile {
             (key_after(x_blob, &X_PKCS8)?, None)
         };
         let file = Self::new(key_after(blobs[0], &ED_PKCS8)?, x_secret);
-        (key_after(blobs[1], &ED_X509)? == *file.identity().public()
-            && key_after(blobs[3], &X_X509)? == file.x25519_public()
-            && embedded_public.is_none_or(|p| p == file.x25519_public()))
+        let identity = file.identity();
+        (key_after(blobs[1], &ED_X509)? == *identity.public()
+            && key_after(blobs[3], &X_X509)? == identity.x25519_public()
+            && embedded_public.is_none_or(|p| p == identity.x25519_public()))
         .then_some(file)
     }
 }

@@ -101,6 +101,24 @@ Rust sender keeps Java's retransmission schedule by default (maintainer decision
 schedule (RTT-based retransmission timeout) would help Rust-to-Java reordering and loss and is a
 candidate for a non-default profile.
 
+## Standalone relay
+
+`run` requires either `--seed FILE` or `--identity-file FILE`. The latter reads a complete
+FrostWire `identity.dat` without creating or repairing it. The Ed25519 key determines the
+node ID. Discovery publishes the file's separate X25519 public key in the signed record.
+IceBridge authenticates packets with Ed25519 and sends their contents in cleartext.
+
+With `--forward-searches`, the relay has an empty index and suppresses empty replies.
+It imports up to 100 registry peers at startup and every five seconds. Registry roles
+supply initial capabilities. Peer announcements take precedence. Holders sign their own
+results, which can return over the mesh. Without this flag the relay leaves application
+searches to control consumers or discards them.
+
+With `--control`, a registered consumer for the socket identity gets direct deliveries
+first. Otherwise the service handles search, catalog, metadata, peer announcements and
+digests. Remaining traffic goes to the shared poll queue. Local routes still go to
+their target's consumer.
+
 ## Desktop child process
 
 `embedded` uses the same UDP runtime and HTTP server as `run`. The desktop supplies
@@ -163,7 +181,7 @@ substring `q`, peer substring `peer`, inclusive Unix milliseconds `since` and
 
 Differences from standalone Java:
 
-* `/catalog` and `/torrent` are
+* `GET /catalog` and `GET /torrent` are
   validated and then refused with the message the Java daemon gives when no fetcher is attached.
   The metrics fields this node does not measure (`relayRateLimited`, `searchRateLimited`,
   `powRejected`, `spamMarkedDropped`, `evicted`, the `transport*` and `requestWork*` counters,

@@ -62,6 +62,23 @@ impl QueueApp {
         self.local = Some(public);
         self
     }
+
+    /// Offer a direct delivery to the socket identity's registered consumer.
+    /// Returns `None` when another application may handle it, or the queue's acceptance.
+    ///
+    /// ```
+    /// use icebridge::control::{queue::InboundQueue, runtime_backend::QueueApp};
+    /// let q = std::sync::Arc::new(InboundQueue::new());
+    /// let app = QueueApp::new(q.clone()).with_identity([1;32]);
+    /// assert_eq!(app.offer_to_consumer(&[2;32], b"x"), None);
+    /// q.register_consumer(&[1;32]);
+    /// assert_eq!(app.offer_to_consumer(&[2;32], b"x"), Some(true));
+    /// ```
+    #[must_use]
+    pub fn offer_to_consumer(&self, source: &[u8; 32], payload: &[u8]) -> Option<bool> {
+        self.queue
+            .offer_to_consumer(self.local.as_ref(), source, payload)
+    }
 }
 
 impl App for QueueApp {

@@ -1,4 +1,4 @@
-//! Desktop child process contract, including Java's saved identity and consumer queue.
+//! Desktop and standalone relay processes, saved identities and consumer queues.
 mod common;
 use common::vectors::{list, load, s, unhex};
 use icebridge::{b64::encode_url, identity_file::IdentityFile};
@@ -94,7 +94,7 @@ fn launch(dir: &Fixture, role: &str) -> (Running, u16) {
 fn request(port: u16, path: &str, body: Value, auth: bool, status: u16) -> Value {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let (method, text) = if body.is_null() {
         ("GET", String::new())
@@ -296,5 +296,211 @@ fn startup_errors_never_announce() {
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
         assert!(!String::from_utf8_lossy(&out.stderr).contains("example-value"));
+    }
+}
+
+#[path = "common/search.rs"]
+mod search;
+
+fn standalone(dir: &Fixture) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.current_dir(&dir.0).args([
+        "run",
+        "--bind",
+        "127.0.0.1:0",
+        "--difficulty",
+        "0",
+        "--no-dht",
+    ]);
+    cmd
+}
+
+/// Standalone startup requires exactly one existing, valid identity and never mines.
+#[test]
+fn run_preserves_bad_files() {
+    let dir = Fixture::new("invalid-run");
+    let path = dir.0.join("identity.dat");
+    for bytes in [None, Some(&b""[..]), Some(&b"broken"[..])] {
+        if let Some(data) = bytes {
+            fs::write(&path, data).unwrap();
+        }
+        let out = standalone(&dir)
+            .arg("--identity-file")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(fs::read(&path).ok().as_deref(), bytes);
+    }
+    // A 64-byte string can still have a character crossing a hex pair boundary.
+    fs::write(dir.0.join("seed"), format!("aé{}", "0".repeat(61))).unwrap();
+    let out = standalone(&dir).args(["--seed", "seed"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    fs::write(dir.0.join("seed"), "01".repeat(32)).unwrap();
+    dir.saved();
+    let out = standalone(&dir)
+        .args(["--seed", "seed", "--identity-file", "identity.dat"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// The saved key reaches the identity used to sign discovery records.
+#[test]
+fn saved_exchange_key_survives_loading() {
+    let dir = Fixture::new("saved-exchange");
+    let file = IdentityFile::decode(&dir.saved()).unwrap();
+    assert_eq!(file.identity().x25519_public(), file.x25519_public());
+}
+
+/// A registered holder needs no prior application traffic to receive a forwarded search.
+#[test]
+fn run_forwards_only_when_enabled() {
+    run_search(true, false);
+    run_search(false, false);
+}
+
+/// The Java identity authenticates real traffic and keeps its file unchanged.
+#[test]
+fn run_with_java_identity() {
+    run_search(true, true);
+}
+
+fn run_search(forward: bool, java: bool) {
+    use icebridge::{
+        app::service::Event,
+        registry::{PeerRecord, Role},
+    };
+    use search::{node, torrent, Index};
+    let dir = Fixture::new(if java { "java-run" } else { "search-run" });
+    let saved = java.then(|| dir.saved());
+    let key = match &saved {
+        Some(bytes) => *IdentityFile::decode(bytes).unwrap().identity().public(),
+        None => *icebridge::identity::Identity::from_seed(&[3; 32]).public(),
+    };
+    fs::write(dir.0.join("tokens"), "fixture\n").unwrap();
+    let mut cmd = standalone(&dir);
+    if java {
+        cmd.args(["--identity-file", "identity.dat"]);
+    } else {
+        fs::write(dir.0.join("seed"), "03".repeat(32)).unwrap();
+        cmd.args(["--seed", "seed"]);
+    }
+    if forward {
+        cmd.arg("--forward-searches");
+    }
+    let mut child = Running(
+        cmd.args(["--control", "127.0.0.1:0", "--tokens", "tokens"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut lines = BufReader::new(child.0.stdout.take().unwrap()).lines();
+    let ready = lines.next().expect("missing READY").unwrap();
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let port = ready
+        .strip_prefix(&format!("READY {hex} "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let http = lines
+        .next()
+        .unwrap()
+        .unwrap()
+        .strip_prefix("CONTROL 127.0.0.1:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut row = torrent(4, "Ubuntu");
+    row.publisher = *icebridge::identity::Identity::from_seed(&[2; 32]).public();
+    let (holder, _) = node(
+        2,
+        Index {
+            torrents: vec![row],
+            ..Index::default()
+        },
+    );
+    let (asker, client) = node(1, Index::default());
+    for peer in [&holder, &asker] {
+        assert!(peer.register(PeerRecord::new(
+            key,
+            "127.0.0.1".into(),
+            port,
+            Role::Forwarder,
+            0,
+            None
+        )));
+        request(
+            http,
+            "/route",
+            json!({"pub":encode_url(peer.public()),"host":"127.0.0.1","rudpPort":peer.local_addr().port(),"role":"CLIENT"}),
+            true,
+            200,
+        );
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(if forward { 30 } else { 10 });
+    loop {
+        client.search("ubuntu", 10, 3, &[key], 30000).unwrap();
+        asker.poll();
+        let events = client.wait_events(Duration::from_secs(1));
+        for event in &events {
+            let Event::SearchResults {
+                responder, rows, ..
+            } = event
+            else {
+                panic!("unexpected event {event:?}");
+            };
+            assert!(forward);
+            assert_eq!(responder, holder.public());
+            assert_eq!(rows[0].info_hash, [4; 20]);
+        }
+        if !events.is_empty() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            assert!(!forward, "no signed holder row");
+            break;
+        }
+    }
+    if forward {
+        assert_eq!(
+            request(http, "/poll", Value::Null, true, 200),
+            json!([]),
+            "forwarded searches must not fill the shared queue"
+        );
+        assert!(asker.deliver(key, b"IBP1\0\x02chat".to_vec()));
+        let shared = request(http, "/poll?waitMs=20000", Value::Null, true, 200);
+        assert_eq!(shared[0]["payload"], encode_url(b"chat"));
+    } else {
+        let shared = request(http, "/poll", Value::Null, true, 200);
+        assert_eq!(shared[0]["protocolId"], 1, "the relay received the search");
+    }
+    let target = encode_url(&key);
+    request(
+        http,
+        "/consumer",
+        json!({"pub":target,"enabled":true}),
+        true,
+        200,
+    );
+    assert!(asker.deliver(key, b"IBP1\0\x01hello".to_vec()));
+    let messages = request(
+        http,
+        &format!("/poll?pub={target}&waitMs=20000"),
+        Value::Null,
+        true,
+        200,
+    );
+    assert_eq!(messages[0]["payload"], encode_url(b"hello"));
+    drop(child.0.stdin.take());
+    assert!(child.0.wait().unwrap().success());
+    if let Some(bytes) = saved {
+        assert!(fs::read(dir.0.join("identity.dat")).unwrap() == bytes);
     }
 }

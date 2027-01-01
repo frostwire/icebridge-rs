@@ -2,13 +2,16 @@
 //!
 //! ```text
 //! icebridge-relay mine --bits 20 --out identity.seed
-//! icebridge-relay run --seed identity.seed --bind 0.0.0.0:6889 [--relay-profile] [--log-messages] [--ignore-stdin]
+//! icebridge-relay run (--seed FILE | --identity-file FILE) [--forward-searches] --bind 0.0.0.0:6889 [--relay-profile] [--log-messages] [--ignore-stdin]
 //!                     [--no-dht | --bootstrap] [--control 127.0.0.1:6891 --tokens tokens.txt [--control-public]]
 //! ```
 //!
-//! The identity file holds the 32-byte Ed25519 seed as 64 hex characters. `run` prints
+//! The seed file holds the 32-byte Ed25519 seed as 64 hex characters. `run` prints
 //! `READY <public key hex> <port>` on stdout once the socket is bound, then runs until stdin closes.
 //! With `--ignore-stdin` it runs until terminated. Use `--log-messages` to log deliveries to stderr.
+//!
+//! `--identity-file` reads an existing FrostWire identity.dat. `--forward-searches` serves an
+//! empty index and forwards signed searches to known peers.
 //!
 //! The node announces itself as a relay on the BitTorrent DHT, publishes its signed identity
 //! record, looks for other nodes and dials them. What it finds goes to stderr. `--no-dht` turns
@@ -29,7 +32,10 @@ mod embedded;
 mod files;
 #[path = "relay/parent.rs"]
 mod parent;
+#[path = "relay/search.rs"]
+mod search;
 
+use icebridge::app::driver::ServiceApp;
 use icebridge::control::http::ControlServer;
 use icebridge::control::queue::InboundQueue;
 use icebridge::control::runtime_backend::{QueueApp, RuntimeBackend};
@@ -56,7 +62,7 @@ fn hex(b: &[u8]) -> String {
 /// Decode a 64-character hex seed.
 fn unhex_seed(s: &str) -> Option<[u8; 32]> {
     let s = s.trim();
-    if s.len() != 64 {
+    if s.len() != 64 || !s.is_ascii() {
         return None;
     }
     let mut out = [0u8; 32];
@@ -66,33 +72,49 @@ fn unhex_seed(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Accepts every message and drops it: a node with nothing to do with them.
-struct AcceptAll;
-
-impl App for AcceptAll {
-    fn on_message(&mut self, _source: &[u8; 32], _payload: &[u8]) -> bool {
-        true
-    }
-}
-
-/// Logs each message to stderr when asked, then hands it to the real application.
-struct Logger {
-    /// Log one line per message.
+/// Applications sharing the relay socket.
+struct RelayApp {
+    /// Log the sender and size of each direct delivery.
     verbose: bool,
-    /// The application behind it.
-    inner: Box<dyn App>,
+    /// Dedicated consumers and the shared poll queue.
+    control: Option<QueueApp>,
+    /// The optional standalone search service.
+    search: Option<ServiceApp<search::Empty>>,
 }
 
-impl App for Logger {
+impl App for RelayApp {
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
         if self.verbose {
             eprintln!("message from {} ({} bytes)", hex(source), payload.len());
         }
-        self.inner.on_message(source, payload)
+        if let Some(search) = &mut self.search {
+            if search::handles(payload) {
+                if let Some(accepted) = self
+                    .control
+                    .as_ref()
+                    .and_then(|app| app.offer_to_consumer(source, payload))
+                {
+                    return accepted;
+                }
+                return search.on_message(source, payload);
+            }
+        }
+        self.control
+            .as_mut()
+            .is_none_or(|app| app.on_message(source, payload))
     }
 
     fn deliver_local(&mut self, target: &[u8; 32], source: &[u8; 32], payload: &[u8]) -> bool {
-        self.inner.deliver_local(target, source, payload)
+        self.control
+            .as_mut()
+            .is_some_and(|app| app.deliver_local(target, source, payload))
+    }
+
+    fn take_outbound(&mut self) -> Vec<([u8; 32], Vec<u8>)> {
+        self.search
+            .as_mut()
+            .map(App::take_outbound)
+            .unwrap_or_default()
     }
 }
 
@@ -125,12 +147,23 @@ enum Failure {
     Runtime(String),
 }
 
-/// `run --seed FILE ...`: run a node interactively or as a service.
+/// Run a node interactively or as a service.
 fn run_command(args: &[String]) -> Result<(), Failure> {
-    let seed = flag(args, "--seed")
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| unhex_seed(&t))
-        .ok_or(Failure::Usage("usage: icebridge-relay run --seed FILE [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--ignore-stdin] [--no-dht | --bootstrap] [--control ADDR [--tokens FILE] [--control-public]]"))?;
+    const USAGE: &str = "usage: icebridge-relay run (--seed FILE | --identity-file FILE) [--forward-searches] [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--ignore-stdin] [--no-dht | --bootstrap] [--control ADDR [--tokens FILE] [--control-public]]";
+    let identity = match (
+        flag_value(args, "--seed", USAGE)?,
+        flag_value(args, "--identity-file", USAGE)?,
+    ) {
+        (Some(path), None) => std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| unhex_seed(&t))
+            .map(|seed| Identity::from_seed(&seed))
+            .ok_or(Failure::Usage(USAGE))?,
+        (None, Some(path)) => files::read_identity(path.as_ref())
+            .map_err(|e| Failure::Runtime(format!("cannot load identity: {e}")))?
+            .ok_or_else(|| Failure::Runtime("empty identity file".into()))?,
+        _ => return Err(Failure::Usage(USAGE)),
+    };
     let bind: SocketAddr =
         match flag_value(args, "--bind", "--bind needs an address like 0.0.0.0:6889")? {
             None => ([0, 0, 0, 0], 6889).into(),
@@ -173,7 +206,8 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
     .transpose()
     .map_err(|_| Failure::Usage("--control needs an address like 127.0.0.1:6891"))?;
     serve(Settings {
-        identity: Identity::from_seed(&seed),
+        identity,
+        forward_searches: args.iter().any(|a| a == "--forward-searches"),
         cfg,
         bind,
         control_addr,
@@ -193,6 +227,8 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
 struct Settings {
     /// Signing identity.
     identity: Identity,
+    /// Serve searches with an empty index.
+    forward_searches: bool,
     /// Protocol limits.
     cfg: Config,
     /// UDP endpoint.
@@ -215,7 +251,7 @@ struct Settings {
     discovery: Option<discover::Request>,
 }
 
-/// Bind the node and control API, announce readiness, then own both guards.
+/// Bind the node and control API, announce readiness, then own the service guards.
 fn serve(settings: Settings) -> Result<(), Failure> {
     let Settings {
         identity,
@@ -228,27 +264,36 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         ignore_stdin,
         embedded,
         shared,
+        forward_searches,
         discovery,
     } = settings;
     let queue = Arc::new(InboundQueue::new());
     queue.set_shared_enabled(shared);
-    let inner: Box<dyn App> = if control_addr.is_some() {
-        Box::new(QueueApp::new(Arc::clone(&queue)).with_identity(*identity.public()))
-    } else {
-        Box::new(AcceptAll)
-    };
+    let control =
+        control_addr.map(|_| QueueApp::new(Arc::clone(&queue)).with_identity(*identity.public()));
     let difficulty = cfg.identity_difficulty;
-    let seed = identity.seed();
+    let (search, client) = forward_searches
+        .then(|| search::service(identity.clone(), difficulty))
+        .transpose()?
+        .unzip();
+    let app = RelayApp {
+        verbose,
+        control,
+        search,
+    };
     let h = Arc::new(
-        spawn(identity, cfg, bind, Logger { verbose, inner })
+        spawn(identity.clone(), cfg, bind, app)
             .map_err(|e| Failure::Runtime(format!("cannot start: {e}")))?,
     );
+    let sync = client
+        .map(|client| search::Sync::start(Arc::clone(&h), client))
+        .transpose()?;
     if !embedded {
         println!("READY {} {}", hex(h.public()), h.local_addr().port());
     }
     eprintln!("icebridge-relay {}. {SUPPORT}", env!("CARGO_PKG_VERSION"));
     let discovery = discovery
-        .map(|request| request.start(Arc::clone(&h), &seed))
+        .map(|request| request.start(Arc::clone(&h), identity))
         .transpose()?;
     let control = match control_addr {
         None => None,
@@ -292,8 +337,8 @@ fn serve(settings: Settings) -> Result<(), Failure> {
             Some(server)
         }
     };
-    // The control API and discovery live as long as this.
-    let services = (control, discovery);
+    // Stop the application workers before shutting down the node.
+    let services = (control, discovery, sync);
     if ignore_stdin {
         // park can wake spuriously. Only process termination stops a service.
         loop {

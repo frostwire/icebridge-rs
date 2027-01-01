@@ -21,7 +21,10 @@ use sha1::{Digest, Sha1};
 /// let id = Identity::from_seed(&[3; 32]);
 /// assert_eq!(id.sign(b"x"), id.sign(b"x")); // Ed25519 is deterministic
 /// ```
+#[derive(Clone)]
 pub struct Identity {
+    /// Separate exchange key advertised by file-backed identities.
+    pub(crate) exchange_public: Option<[u8; 32]>,
     /// The Ed25519 signing key.
     key: SigningKey,
     /// The raw public key.
@@ -46,7 +49,11 @@ impl Identity {
     pub fn from_seed(seed: &[u8; 32]) -> Self {
         let key = SigningKey::from_bytes(seed);
         let public = key.verifying_key().to_bytes();
-        Self { key, public }
+        Self {
+            key,
+            public,
+            exchange_public: None,
+        }
     }
 
     /// The raw 32-byte public key.
@@ -60,9 +67,8 @@ impl Identity {
         &self.public
     }
 
-    /// The X25519 public key that belongs to this Ed25519 key (the same point on the Montgomery
-    /// curve, RFC 7748 section 4.1). An identity record needs one. FrostWire keeps a
-    /// separate random X25519 key in `identity.dat`; a bare seed has only this.
+    /// The X25519 public key for discovery. FrostWire files supply a separate key.
+    /// For a bare seed, convert the Ed25519 point to Montgomery form (RFC 7748 section 4.1).
     ///
     /// ```
     /// use icebridge::identity::Identity;
@@ -71,7 +77,8 @@ impl Identity {
     /// ```
     #[must_use]
     pub fn x25519_public(&self) -> [u8; 32] {
-        self.key.verifying_key().to_montgomery().to_bytes()
+        self.exchange_public
+            .unwrap_or_else(|| self.key.verifying_key().to_montgomery().to_bytes())
     }
 
     /// The 32-byte seed the key was derived from. Treat it as a secret: it is the identity (the

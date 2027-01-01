@@ -133,20 +133,30 @@ fn fresh_seed(bits: u32) -> Result<[u8; 32], Failure> {
     Ok(seed)
 }
 
+/// Read an existing identity without writing. Only the desktop accepts an empty placeholder.
+pub(super) fn read_identity(path: &Path) -> std::io::Result<Option<Identity>> {
+    let mut bytes = Vec::new();
+    // The longest supported Java encoding is 235 bytes. Detect trailing bytes too.
+    std::fs::File::open(path)?
+        .take(236)
+        .read_to_end(&mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    IdentityFile::decode(&bytes)
+        .map(|file| Some(file.identity()))
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid identity file")
+        })
+}
+
 /// Never fall back to mining on a read or decode error.
 pub(super) fn load_identity(path: &Path) -> Result<Identity, Failure> {
     let failure =
         |e: std::io::Error| Failure::Runtime(format!("cannot load or create identity: {e}"));
-    let placeholder = match std::fs::File::open(path) {
-        Ok(file) => {
-            let mut bytes = Vec::new();
-            // The longest supported Java encoding is 235 bytes. Detect trailing bytes too.
-            file.take(236).read_to_end(&mut bytes).map_err(failure)?;
-            if !bytes.is_empty() {
-                return IdentityFile::decode(&bytes)
-                    .map(|f| f.identity())
-                    .ok_or_else(|| Failure::Runtime("invalid identity file".into()));
-            }
+    let placeholder = match read_identity(path) {
+        Ok(Some(identity)) => return Ok(identity),
+        Ok(None) => {
             // Java reserves a new identity with an empty file. Never truncate a concurrent writer.
             let file = std::fs::OpenOptions::new()
                 .read(true)

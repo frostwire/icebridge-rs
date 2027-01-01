@@ -285,11 +285,22 @@ impl InboundQueue {
         source: &[u8; 32],
         payload: &[u8],
     ) -> bool {
-        let key = {
-            let s = self.lock();
-            target.filter(|t| s.consumers.contains(*t)).copied()
-        };
-        self.offer(key, source, payload)
+        self.offer_to_consumer(target, source, payload)
+            .unwrap_or_else(|| self.offer_shared(source, payload))
+    }
+
+    /// A full consumer queue refuses the message without falling through to another app.
+    pub(super) fn offer_to_consumer(
+        &self,
+        target: Option<&[u8; 32]>,
+        source: &[u8; 32],
+        payload: &[u8],
+    ) -> Option<bool> {
+        let target = target?;
+        if !self.lock().consumers.contains(target) {
+            return None;
+        }
+        Some(self.offer_for_target(target, source, payload))
     }
 
     /// Queue a message for exactly `target`'s queue (which must be a registered consumer).

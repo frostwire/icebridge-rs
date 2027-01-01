@@ -1,69 +1,14 @@
 //! The service under the real UDP driver, without Java: two Rust nodes searching, browsing and
 //! fetching from each other over loopback.
 
-use icebridge::app::driver::{Client, ServiceApp};
-use icebridge::app::service::{Event, LocalIndex, LocalTorrent, Service, ServiceConfig};
-use icebridge::identity::Identity;
-use icebridge::node::Config;
+#[path = "common/search.rs"]
+mod search;
+use icebridge::app::{driver::Client, service::Event};
 use icebridge::registry::{PeerRecord, Role};
-use icebridge::runtime::{spawn, Handle};
+use icebridge::runtime::Handle;
+use search::{node, torrent, Index};
 use std::collections::HashMap;
 use std::time::Duration;
-
-struct Index {
-    torrents: Vec<LocalTorrent>,
-    files: HashMap<[u8; 20], Vec<u8>>,
-}
-
-impl LocalIndex for Index {
-    fn search(&self, keywords: &str, limit: usize) -> Vec<LocalTorrent> {
-        self.torrents
-            .iter()
-            .filter(|t| t.name.to_lowercase().contains(&keywords.to_lowercase()))
-            .take(limit)
-            .cloned()
-            .collect()
-    }
-    fn list_all(&self) -> Vec<LocalTorrent> {
-        self.torrents.clone()
-    }
-    fn torrent_bytes(&self, ih: &[u8; 20]) -> Option<Vec<u8>> {
-        self.files.get(ih).cloned()
-    }
-}
-
-fn node(seed: u8, index: Index) -> (Handle, Client<Index>) {
-    let identity = Identity::from_seed(&[seed; 32]);
-    let service = Service::new(
-        Identity::from_seed(&[seed; 32]),
-        index,
-        ServiceConfig {
-            public_catalog: true,
-            identity_difficulty: 0,
-            ..ServiceConfig::default()
-        },
-        u64::from(seed),
-    );
-    let (app, client) = ServiceApp::new(service);
-    let config = Config {
-        identity_difficulty: 0,
-        ..Config::default()
-    };
-    let handle = spawn(identity, config, "127.0.0.1:0".parse().unwrap(), app).unwrap();
-    (handle, client)
-}
-
-fn torrent(i: u8, name: &str) -> LocalTorrent {
-    LocalTorrent {
-        info_hash: [i; 20],
-        name: name.into(),
-        size_bytes: 10,
-        file_count: 1,
-        publisher: [9; 32],
-        publisher_node_id: None,
-        matched_file: None,
-    }
-}
 
 fn events(client: &Client<Index>, want: usize) -> Vec<Event> {
     let mut got = Vec::new();

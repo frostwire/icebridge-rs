@@ -44,6 +44,20 @@ Allow inbound UDP 6889 through the host and provider firewalls. Give peers your 
 public address plus the key and port printed as `READY <key> <port>`. Press Ctrl-D to stop
 the foreground relay.
 
+To replace a standalone Java relay, keep its existing `identity.dat` private and run
+
+```sh
+icebridge-relay run --identity-file identity.dat --forward-searches --bind 0.0.0.0:6889
+```
+
+Choose exactly one of `--seed` and `--identity-file`. The latter keeps the node ID and the
+separate X25519 public key advertised on the DHT. A missing, empty or invalid file stops
+startup. `run` never mines or rewrites the identity.
+
+`--forward-searches` forwards signed searches to known peers. The relay shares no files.
+With `--control`, registered consumers take priority and other protocols remain available
+through `GET /poll`. Java's `GET /catalog` and `GET /torrent` fetches are unavailable.
+
 ### Be found, and find others
 
 From version 0.0.6 on the relay meets other nodes on the public BitTorrent DHT. It announces its

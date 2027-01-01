@@ -72,6 +72,7 @@ pub(super) fn start(args: &[String]) -> Result<(), Failure> {
         verbose: false,
         ignore_stdin: true,
         embedded: true,
+        forward_searches: false,
         shared: relay != 0 && role != Role::Client,
         discovery: None,
     })
