@@ -5,8 +5,8 @@
 use icebridge::dht::{DhtSettings, Rendezvous};
 use icebridge::discovery::{is_public, Discovery, Event, Options};
 use icebridge::identity::Identity;
-use icebridge::node::Config;
-use icebridge::registry::Role;
+use icebridge::node::{Config, ProbeState};
+use icebridge::registry::{PeerRecord, Role};
 use icebridge::runtime::{spawn, App, Handle};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -48,13 +48,26 @@ fn network() -> (Vec<Rendezvous>, String) {
 }
 
 fn join(seed: u8, role: Role, router: &str) -> (Arc<Handle>, Discovery, Receiver<Event>) {
+    let (node, identity) = start_node(seed);
+    discover(node, identity, role, router)
+}
+
+fn start_node(seed: u8) -> (Arc<Handle>, Identity) {
     let config = Config {
         identity_difficulty: 0,
         ..Config::default()
     };
     let identity = || Identity::from_seed(&[seed; 32]);
     let node = spawn(identity(), config, "127.0.0.1:0".parse().unwrap(), Quiet).unwrap();
-    let node = Arc::new(node);
+    (Arc::new(node), identity())
+}
+
+fn discover(
+    node: Arc<Handle>,
+    identity: Identity,
+    role: Role,
+    router: &str,
+) -> (Arc<Handle>, Discovery, Receiver<Event>) {
     let options = Options {
         role,
         bootstrap: role == Role::Forwarder,
@@ -63,15 +76,9 @@ fn join(seed: u8, role: Role, router: &str) -> (Arc<Handle>, Discovery, Receiver
         routers: vec![router.to_owned()],
     };
     let (tx, rx) = channel();
-    let discovery = Discovery::start(
-        Arc::clone(&node),
-        dht_node(),
-        identity(),
-        options,
-        move |e| {
-            let _ = tx.send(e);
-        },
-    )
+    let discovery = Discovery::start(Arc::clone(&node), dht_node(), identity, options, move |e| {
+        let _ = tx.send(e);
+    })
     .unwrap();
     (node, discovery, rx)
 }
@@ -155,6 +162,82 @@ fn test_two_nodes_that_know_nothing_of_each_other_meet_through_the_dht() {
     assert_eq!(met.role, Role::Forwarder, "the role comes from the record");
     assert_eq!(met.rudp_port, relay.local_addr().port());
     assert_eq!(met.version, env!("CARGO_PKG_VERSION"));
+}
+
+/// Traffic after the handshake must not make the relay's identity record look stale.
+#[test]
+fn test_a_peer_that_talks_during_the_lookup_keeps_its_role() {
+    let (_network, router) = network();
+    let (relay, _relay_discovery, relay_events) = join(1, Role::Forwarder, &router);
+    wait_for(&relay_events, |e| {
+        matches!(e, Event::Announced { records: 1.., .. })
+    });
+
+    // Keep the dial phase open while the relay sends its message.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let other = dht_node();
+    other.bootstrap(&[&router]).unwrap();
+    other
+        .announce_peer(silent.local_addr().unwrap().port())
+        .unwrap();
+
+    // Sessions do not teach the registry loopback addresses.
+    let (client, identity) = start_node(2);
+    for (node, peer) in [(&client, &relay), (&relay, &client)] {
+        let addr = peer.local_addr();
+        assert!(node.register(PeerRecord::new(
+            *peer.public(),
+            addr.ip().to_string(),
+            addr.port(),
+            Role::Client,
+            0,
+            None,
+        )));
+    }
+    let (client, _discovery, events) = discover(client, identity, Role::Client, &router);
+    // Wait for the client's own dial round even if the relay dialled first.
+    silent
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    while silent.recv_from(&mut [0; 2048]).unwrap().1 != client.local_addr() {}
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while client.probe(relay.local_addr(), false) != ProbeState::Established(*relay.public()) {
+        assert!(Instant::now() < deadline, "the client never met the relay");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let before = client.lookup(*relay.public()).unwrap().last_seen_ms;
+    assert!(relay.deliver(*client.public(), b"hello".to_vec()));
+
+    // Delivery only queues the message. Observe its effect before discovery registers the record.
+    let mut touched = loop {
+        let peer = client.lookup(*relay.public()).unwrap();
+        assert!(
+            peer.version.is_empty(),
+            "discovery already registered the relay"
+        );
+        if peer.last_seen_ms > before {
+            break peer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the message never refreshed the relay"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let port = silent.local_addr().unwrap().port();
+    touched.host = "localhost".into();
+    touched.rudp_port = port;
+    assert!(client.register(touched));
+
+    wait_for(&events, |e| {
+        matches!(e, Event::Searched { connected: 1.., .. })
+    });
+    let peer = client.lookup(*relay.public()).unwrap();
+    assert_eq!(peer.role, Role::Forwarder);
+    assert_eq!(peer.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(peer.host, "localhost");
+    assert_eq!(peer.rudp_port, port);
 }
 
 #[test]

@@ -274,8 +274,6 @@ struct Met {
     address: SocketAddr,
     /// The key.
     key: [u8; 32],
-    /// When, in wall-clock milliseconds.
-    at_ms: u64,
 }
 
 /// Everything a round needs.
@@ -434,7 +432,6 @@ impl Worker {
                     met.push(Met {
                         address: *address,
                         key,
-                        at_ms: u64::try_from(now_ms()).unwrap_or(0),
                     });
                     false
                 }
@@ -462,7 +459,7 @@ impl Worker {
                 for peer in group {
                     scope.spawn(|| {
                         if let Some(record) = self.dht.fetch_identity(&peer.key) {
-                            let _ = self.node.register(entry_of(peer, &record));
+                            let _ = self.node.register(entry_of(&self.node, peer, &record));
                         }
                     });
                 }
@@ -471,8 +468,8 @@ impl Worker {
     }
 }
 
-/// The registry entry of a peer with this record. The address is the one that answered.
-fn entry_of(peer: &Met, record: &IdentityRecord) -> PeerRecord {
+/// Traffic during the lookup may have refreshed the peer or changed its address.
+fn entry_of(node: &Handle, peer: &Met, record: &IdentityRecord) -> PeerRecord {
     // As FrostWire does, by the capabilities. Records before version 3 have only the name.
     let capabilities = match u64::try_from(record.capabilities) {
         Ok(flags @ 1..) => flags,
@@ -486,12 +483,16 @@ fn entry_of(peer: &Met, record: &IdentityRecord) -> PeerRecord {
         (true, false) => Role::Forwarder,
         (false, _) => Role::Client,
     };
+    let (host, port) = match node.lookup(peer.key) {
+        Some(known) => (known.host, known.rudp_port),
+        None => (peer.address.ip().to_string(), peer.address.port()),
+    };
     PeerRecord::new(
         peer.key,
-        peer.address.ip().to_string(),
-        peer.address.port(),
+        host,
+        port,
         role,
-        peer.at_ms,
+        u64::try_from(now_ms()).unwrap_or(0),
         Some(record.icebridge_version.clone()),
     )
 }

@@ -1,5 +1,7 @@
 0.0.6 (unreleased)
 
+  - Relays found on the DHT are recognized even if they send a message
+    while their identity is being looked up.
   - Search results with long names now arrive through relays. A group of
     results that was too large to forward could hide the entire answer.
   - The relay finds other nodes on the public BitTorrent DHT and is found
