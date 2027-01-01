@@ -699,8 +699,9 @@ impl<I: LocalIndex> Service<I> {
         if let Some(a) = self.replay.get_mut(&key) {
             a.ready = true;
         }
-        // Only a direct single-hop answer can close the requester's wait.
-        let direct = request.path.is_empty() && request.ttl == 1;
+        // Only a direct single-hop answer can close the requester's wait. Java starts the path with
+        // the requester's own key.
+        let direct = request.ttl == 1 && request.path.iter().all(|hop| *hop == request.requester);
         if !rows.is_empty() || (direct && !self.config.suppress_empty_answers) {
             for chunk in SearchResponse::stream(&self.identity, &request.nonce, wall_sec, rows) {
                 let json = chunk.to_json();

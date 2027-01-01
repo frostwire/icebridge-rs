@@ -333,11 +333,14 @@ fn test_a_pure_forwarder_does_not_send_empty_answers() {
 fn empty_answer_requires_a_direct_single_hop() {
     let requester = key(1);
     let direct = SearchRequest::sign(&requester, "ubuntu", 1, 1, [1; 32], WALL);
+    let mut from_java = SearchRequest::sign(&requester, "ubuntu", 1, 2, [3; 32], WALL);
+    from_java = from_java.with_next_hop(requester.public(), 1).unwrap();
     let multi = SearchRequest::sign(&requester, "ubuntu", 1, 3, [2; 32], WALL);
     let last = multi.with_next_hop(&[9; 32], 1).unwrap();
     let middle = multi.with_next_hop(&[9; 32], 2).unwrap();
     for (request, expects_empty) in [
         (direct, true),
+        (from_java, true),
         (multi, false),
         (middle, false),
         (last, false),
