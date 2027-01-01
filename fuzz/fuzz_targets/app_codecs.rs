@@ -9,6 +9,13 @@ use icebridge::{b64, json};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
+    if icebridge::app::search::is_empty_answer(data) {
+        let envelope = icebridge::wire::mesh::MeshView::decode(data).unwrap();
+        let body = envelope.payload();
+        assert!(SearchRequest::from_json(body).is_none());
+        let answer = SearchResponse::from_json(body).unwrap();
+        assert!(answer.chunk_index == 0 && answer.final_chunk && answer.rows.is_empty());
+    }
     if let Some(r) = SearchRequest::from_json(data) {
         assert_eq!(SearchRequest::from_json(r.to_json().as_bytes()), Some(r));
     }

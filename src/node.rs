@@ -228,6 +228,8 @@ pub struct Metrics {
     pub hello_rejected: u64,
     /// Relay frames acknowledged and dropped, because nobody could take them.
     pub relay_dropped: u64,
+    /// Relay frames acknowledged without forwarding at the application's request.
+    pub relay_filtered: u64,
 }
 
 /// State of a handshake started with [`Node::probe`].
@@ -2036,6 +2038,10 @@ impl Node {
         let app = frame.app_payload();
         if target == *self.identity.public() {
             return host.on_message(&sender, app);
+        }
+        if !host.should_relay(app) {
+            self.metrics.relay_filtered += 1;
+            return true;
         }
         if let Some(rec) = self.registry.lookup(&target) {
             let addr = rec.socket_addr();

@@ -122,7 +122,7 @@ pub struct ServiceConfig {
     pub forwarding_enabled: bool,
     /// Serve the whole catalog to any peer that asks.
     pub public_catalog: bool,
-    /// Never send an empty search answer (a pure forwarder with nothing to share).
+    /// Suppress empty answers even for direct single-hop searches.
     pub suppress_empty_answers: bool,
     /// Most peers one search is forwarded to (the search peer fanout).
     pub max_forward_targets: usize,
@@ -699,7 +699,9 @@ impl<I: LocalIndex> Service<I> {
         if let Some(a) = self.replay.get_mut(&key) {
             a.ready = true;
         }
-        if !(self.config.suppress_empty_answers && rows.is_empty()) {
+        // Only a direct single-hop answer can close the requester's wait.
+        let direct = request.path.is_empty() && request.ttl == 1;
+        if !rows.is_empty() || (direct && !self.config.suppress_empty_answers) {
             for chunk in SearchResponse::stream(&self.identity, &request.nonce, wall_sec, rows) {
                 let json = chunk.to_json();
                 if !self.send(request.requester, mesh::SEARCH, json.as_bytes(), now_ms) {

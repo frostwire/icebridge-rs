@@ -496,6 +496,40 @@ fn run_search(forward: bool, java: bool, count: u8) {
         let shared = request(http, "/poll", Value::Null, true, 200);
         assert_eq!(shared[0]["protocolId"], 1, "the relay received the search");
     }
+    // A local consumer sees the same ordered RELAY stream as a remote target.
+    let recipient = [9; 32];
+    let id = encode_url(&recipient);
+    request(
+        http,
+        "/consumer",
+        json!({"pub":id,"enabled":true}),
+        true,
+        200,
+    );
+    request(
+        http,
+        "/route",
+        json!({"pub":id,"host":"127.0.0.1","rudpPort":port}),
+        true,
+        200,
+    );
+    let [empty, full] = common::search_answers();
+    for payload in [&empty, &full] {
+        assert!(asker.deliver(recipient, payload.clone()));
+    }
+    let batch = request(
+        http,
+        &format!("/poll?pub={id}&waitMs=20000"),
+        Value::Null,
+        true,
+        200,
+    );
+    let expected = if forward { &full } else { &empty };
+    assert_eq!(
+        batch[0]["payload"],
+        encode_url(&expected[icebridge::wire::mesh::HEADER_LENGTH..]),
+        "first relayed answer"
+    );
     let target = encode_url(&key);
     request(
         http,

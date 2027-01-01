@@ -805,3 +805,41 @@ fn packet_allowance_of_one_refills() {
     sim.now_ns += 1_000_000_000;
     assert_delivered_and_acked(&mut sim, n, &peer);
 }
+
+/// Filtering acknowledges the sender while leaving the next hop's queue untouched.
+#[test]
+fn empty_answer_is_acknowledged_without_forwarding() {
+    use icebridge::app::search::SearchRequest;
+    use icebridge::identity::Identity;
+    let (mut sim, n, sender) = setup();
+    let mut target = RawPeer::new(51, addr(51, 7000), 0x1234, sim.public(n));
+    sim.raw_handshake(n, &mut target, true);
+    sim.machines[n].host.should_relay = |p| !icebridge::app::search::is_empty_answer(p);
+    let [empty, full] = common::search_answers();
+    let request = SearchRequest::sign(&Identity::from_seed(&[1; 32]), "ubuntu", 5, 3, [7; 32], 100);
+    let query = [b"IBP1\0\x01".as_slice(), request.to_json().as_bytes()].concat();
+    let mut malformed = empty.clone();
+    malformed.pop();
+    let mut chat = empty.clone();
+    chat[5] = 2;
+    for (i, payload) in [empty, full, query, malformed, chat].iter().enumerate() {
+        let mut frame = [0; 1024];
+        let len =
+            relay::encode(&mut frame, &sender.public(), &target.public(), 3, payload).unwrap();
+        let seq = i as u32 + 1;
+        let packet = sender.protected(PacketType::Relay, seq, 0, &frame[..len]);
+        let out = sim.inject(n, sender.addr, &packet);
+        assert!(out
+            .iter()
+            .any(|(to, d)| *to == sender.addr && sender.open(d).unwrap().2 == seq));
+        assert_eq!(
+            out.iter().any(|(to, _)| *to == target.addr),
+            i != 0,
+            "payload {i}"
+        );
+        assert_eq!(sim.machines[n].node.pending_packets(), i, "payload {i}");
+    }
+    let metrics = sim.machines[n].node.metrics();
+    assert_eq!(metrics.relay_filtered, 1);
+    assert_eq!(metrics.relay_dropped, 0);
+}

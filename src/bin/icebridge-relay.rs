@@ -83,6 +83,10 @@ struct RelayApp {
 }
 
 impl App for RelayApp {
+    fn should_relay(&self, payload: &[u8]) -> bool {
+        self.search.is_none() || !icebridge::app::search::is_empty_answer(payload)
+    }
+
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
         if self.verbose {
             eprintln!("message from {} ({} bytes)", hex(source), payload.len());

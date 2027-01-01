@@ -328,6 +328,52 @@ fn test_a_pure_forwarder_does_not_send_empty_answers() {
     assert!(signed_answer(Index::default()).rows.is_empty());
 }
 
+/// Only a direct single-hop search needs an empty answer.
+#[test]
+fn empty_answer_requires_a_direct_single_hop() {
+    let requester = key(1);
+    let direct = SearchRequest::sign(&requester, "ubuntu", 1, 1, [1; 32], WALL);
+    let multi = SearchRequest::sign(&requester, "ubuntu", 1, 3, [2; 32], WALL);
+    let last = multi.with_next_hop(&[9; 32], 1).unwrap();
+    let middle = multi.with_next_hop(&[9; 32], 2).unwrap();
+    for (request, expects_empty) in [
+        (direct, true),
+        (multi, false),
+        (middle, false),
+        (last, false),
+    ] {
+        for matches in [false, true] {
+            let index = if matches {
+                big_index()
+            } else {
+                Index::default()
+            };
+            let mut node = service(2, index, config());
+            node.directory_mut()
+                .apply_peer_meta(&[100; 32], caps::DEFAULT_BOTH, NOW_MS);
+            let out = send_search(&mut node, &requester, &request);
+            assert_eq!(out.iter().any(|o| o.target == [100; 32]), request.ttl > 1);
+            let answer = out.iter().find(|o| &o.target == requester.public());
+            assert_eq!(
+                answer.is_some(),
+                matches || expects_empty,
+                "ttl {}",
+                request.ttl
+            );
+            if let Some(answer) = answer {
+                let view = mesh::MeshView::decode(&answer.payload).unwrap();
+                assert_eq!(
+                    SearchResponse::from_json(view.payload())
+                        .unwrap()
+                        .rows
+                        .len(),
+                    usize::from(matches)
+                );
+            }
+        }
+    }
+}
+
 fn forwarder_with_peers(count: u8) -> Service<Index> {
     let mut s = service(2, Index::default(), config());
     for i in 0..count {
@@ -344,15 +390,10 @@ fn test_a_search_with_hops_left_is_forwarded_with_this_node_in_the_path() {
     let mut node = forwarder_with_peers(20);
     let request = SearchRequest::sign(&requester, "ubuntu", 25, 3, [1; 32], WALL);
     let out = send_search(&mut node, &requester, &request);
-    // One (empty) answer to the requester, and eight forwards.
-    let forwards: Vec<&Outbound> = out
-        .iter()
-        .filter(|o| &o.target != requester.public())
-        .collect();
-    assert_eq!(forwards.len(), 8);
-    let targets: std::collections::HashSet<_> = forwards.iter().map(|o| o.target).collect();
+    assert_eq!(out.len(), 8, "only forwards");
+    let targets: std::collections::HashSet<_> = out.iter().map(|o| o.target).collect();
     assert_eq!(targets.len(), 8, "distinct peers");
-    for f in forwards {
+    for f in out {
         let view = mesh::MeshView::decode(&f.payload).unwrap();
         let hop = SearchRequest::from_json(view.payload()).unwrap();
         assert!(
@@ -373,10 +414,10 @@ fn test_forwarding_stops_where_the_rules_say() {
     assert!(send_search(&mut node, &requester, &r)
         .iter()
         .all(|o| &o.target == requester.public()));
-    // A leaf (forwarding disabled) answers but does not forward.
+    // A leaf with matches answers but does not forward.
     let mut leaf = service(
         2,
-        Index::default(),
+        big_index(),
         ServiceConfig {
             forwarding_enabled: false,
             ..config()
@@ -385,9 +426,9 @@ fn test_forwarding_stops_where_the_rules_say() {
     leaf.directory_mut()
         .apply_peer_meta(&[100; 32], caps::RELAY, NOW_MS);
     let r = SearchRequest::sign(&requester, "ubuntu", 25, 3, [2; 32], WALL);
-    assert!(send_search(&mut leaf, &requester, &r)
-        .iter()
-        .all(|o| &o.target == requester.public()));
+    let answers = send_search(&mut leaf, &requester, &r);
+    assert!(!answers.is_empty());
+    assert!(answers.iter().all(|o| &o.target == requester.public()));
     // Seven hops at most, as in Java: a request keeps its hops until it has taken seven of them.
     for (hops, max_ttl, expected) in [
         (0u8, 7, Some(6)),

@@ -4,7 +4,7 @@
 mod common;
 
 use common::vectors::{list, load, s, seed, unhex};
-use icebridge::app::search::{Collector, Row, SearchRequest, SearchResponse};
+use icebridge::app::search::{is_empty_answer, Collector, Row, SearchRequest, SearchResponse};
 use icebridge::identity::Identity;
 
 /// The relay uses the Java forwarder's search limit.
@@ -311,6 +311,35 @@ fn test_a_response_stream_is_chunked_signed_and_collected() {
     assert!(c.is_complete());
     assert_eq!(c.responses().len(), 3);
     assert_eq!(c.responses()[0].chunk_index, 0);
+}
+
+/// Empty chunks at either end still count toward stream completion.
+#[test]
+fn relay_preserves_empty_chunks_in_a_result_stream() {
+    let me = Identity::from_seed(&[2; 32]);
+    for empty in [1, 0] {
+        let mut collector = Collector::new(25, 100_000).unwrap();
+        for index in 0..=1 {
+            let rows = if index == empty { vec![] } else { vec![row(1)] };
+            let chunk = SearchResponse::sign(&me, vec![7; 32], 100, rows, index, index == 1);
+            let payload = [b"IBP1\0\x01".as_slice(), chunk.to_json().as_bytes()].concat();
+            if !is_empty_answer(&payload) {
+                assert!(collector.add(&chunk, payload.len()));
+            }
+        }
+        assert!(collector.is_complete(), "relay dropped chunk {empty}");
+    }
+}
+
+/// Unknown arrays before rows do not hide a complete empty answer.
+#[test]
+fn relay_filters_empty_answers_with_extra_arrays() {
+    let me = Identity::from_seed(&[2; 32]);
+    let answer = SearchResponse::sign(&me, vec![7; 32], 100, vec![], 0, true);
+    let json = answer.to_json().replacen('{', r#"{"extra":[1],"#, 1);
+    assert_eq!(SearchResponse::from_json(json.as_bytes()), Some(answer));
+    let payload = [b"IBP1\0\x01".as_slice(), json.as_bytes()].concat();
+    assert!(is_empty_answer(&payload));
 }
 
 #[test]

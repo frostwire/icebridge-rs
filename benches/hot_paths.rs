@@ -75,8 +75,17 @@ fn codecs(c: &mut Criterion) {
             })
         });
     }
+    let holder = Identity::from_seed(&[1; 32]);
+    let empty =
+        icebridge::app::search::SearchResponse::sign(&holder, vec![7; 32], 100, vec![], 0, true);
+    let envelope = [b"IBP1\0\x01".as_slice(), empty.to_json().as_bytes()].concat();
+    g.throughput(Throughput::Bytes(envelope.len() as u64));
+    g.bench_function("relay_empty_answer", |b| {
+        b.iter(|| icebridge::app::search::is_empty_answer(black_box(&envelope)))
+    });
     let mut frame = [0u8; 1024];
     let n = relay::encode(&mut frame, &[1; 32], &[2; 32], 3, &[9; 500]).expect("frame");
+    g.throughput(Throughput::Bytes(n as u64));
     g.bench_function("relay_decode_500", |b| {
         b.iter(|| RelayView::decode(black_box(&frame[..n])).map(|f| f.hop_ttl()))
     });

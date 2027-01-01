@@ -37,9 +37,13 @@ pub struct SimHost {
     pub accept: bool,
     pub local: Vec<([u8; 32], [u8; 32], Vec<u8>)>,
     pub accept_local: bool,
+    pub should_relay: fn(&[u8]) -> bool,
 }
 
 impl Host for SimHost {
+    fn should_relay(&self, payload: &[u8]) -> bool {
+        (self.should_relay)(payload)
+    }
     fn now_ns(&self) -> u64 {
         self.now_ns
     }
@@ -164,6 +168,7 @@ impl Sim {
             accept: true,
             local: Vec::new(),
             accept_local: false,
+            should_relay: |_| true,
         };
         self.machines.push(Machine {
             addr: a,
@@ -453,4 +458,25 @@ impl Sim {
             Some(PacketType::HelloReady)
         );
     }
+}
+
+/// Signed SEARCH envelopes in send order so the second proves progress past the first.
+pub fn search_answers() -> [Vec<u8>; 2] {
+    use icebridge::app::search::{Row, SearchResponse};
+    let holder = Identity::from_seed(&[4; 32]);
+    let row = Row {
+        info_hash: [3; 20],
+        name: "Ubuntu".into(),
+        size_bytes: 1,
+        file_count: 1,
+        publisher: *holder.public(),
+        publisher_node_id: None,
+        matched_file: None,
+        seeder_endpoints: vec![],
+        public_catalog: false,
+    };
+    [vec![], vec![row]].map(|rows| {
+        let answer = SearchResponse::sign(&holder, vec![7; 32], 100, rows, 0, true);
+        [b"IBP1\0\x01".as_slice(), answer.to_json().as_bytes()].concat()
+    })
 }

@@ -67,6 +67,21 @@ pub trait App: Send + 'static {
     /// A payload arrived from `source`. Return true to accept (and so acknowledge) it.
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool;
 
+    /// Whether to forward a RELAY payload for another peer. Returning false
+    /// acknowledges it without routing it. The default forwards everything.
+    ///
+    /// ```
+    /// use icebridge::runtime::App;
+    /// struct Pass;
+    /// impl App for Pass {
+    ///     fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool { true }
+    /// }
+    /// assert!(Pass.should_relay(b"hello"));
+    /// ```
+    fn should_relay(&self, _payload: &[u8]) -> bool {
+        true
+    }
+
     /// A payload for a client that polls this node. The default refuses.
     fn deliver_local(&mut self, _target: &[u8; 32], _source: &[u8; 32], _payload: &[u8]) -> bool {
         false
@@ -393,6 +408,10 @@ impl<A: App> Host for UdpHost<'_, A> {
 
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
         self.app.on_message(source, payload)
+    }
+
+    fn should_relay(&self, payload: &[u8]) -> bool {
+        self.app.should_relay(payload)
     }
 
     fn deliver_local(&mut self, target: &[u8; 32], source: &[u8; 32], payload: &[u8]) -> bool {

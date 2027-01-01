@@ -50,6 +50,17 @@ pub trait Host {
     /// bounded and non-blocking.
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool;
 
+    /// Whether to forward a RELAY payload for another peer. Returning false
+    /// acknowledges it without routing it. The default forwards everything.
+    ///
+    /// ```
+    /// use icebridge::{host::Host, testing::RecordingHost};
+    /// assert!(RecordingHost::default().should_relay(b"hello"));
+    /// ```
+    fn should_relay(&self, _payload: &[u8]) -> bool {
+        true
+    }
+
     /// A payload for a client that polls this node over the control surface instead of holding a
     /// session. Return true when queued. The default refuses.
     fn deliver_local(&mut self, _target: &[u8; 32], _source: &[u8; 32], _payload: &[u8]) -> bool {

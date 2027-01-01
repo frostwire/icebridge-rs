@@ -119,7 +119,14 @@ FrostWire `identity.dat` without creating or repairing it. The Ed25519 key deter
 node ID. Discovery publishes the file's separate X25519 public key in the signed record.
 IceBridge authenticates packets with Ed25519 and sends their contents in cleartext.
 
-With `--forward-searches`, the relay has an empty index and suppresses empty replies.
+With `--forward-searches`, the relay shares no files and sends no empty replies.
+It acknowledges empty single-chunk SEARCH answers for other peers without
+forwarding them. It forwards every chunk of a multi-chunk answer.
+The default relay and embedded mode pass these answers through. A peer running
+the search service sends an empty reply only for a direct request with TTL 1,
+so the requester can finish waiting.
+
+The standalone search relay maintains a directory of peers.
 It imports up to 100 registry peers at startup and every five seconds. Registry roles
 supply initial capabilities. Peer announcements take precedence. Holders sign their own
 results, which can return over the mesh. Without this flag the relay leaves application

@@ -15,6 +15,7 @@
 use super::{b64_array, b64_value, flag_from_number, hex, i32_field, unhex, utf16_len};
 use crate::identity::{Identity, PeerKey};
 use crate::json::{parse, Value};
+use crate::wire::mesh;
 use sha2::{Digest, Sha256};
 
 /// Request format version.
@@ -408,6 +409,43 @@ pub struct SearchResponse {
     pub final_chunk: bool,
 }
 
+/// Whether a relay-sized mesh envelope carries a complete, single-chunk SEARCH answer with no rows.
+/// This checks the response format, without authenticating the holder's signature.
+///
+/// ```
+/// use icebridge::app::search::is_empty_answer;
+/// assert!(!is_empty_answer(b"IBP1\0\x01{}"));
+/// ```
+#[must_use]
+pub fn is_empty_answer(payload: &[u8]) -> bool {
+    let Ok(view) = mesh::MeshView::decode(payload) else {
+        return false;
+    };
+    let body = view.payload();
+    // The unpadded signature alone takes 86 bytes. Skip rows before building JSON.
+    if mesh::effective(view.protocol_id()) != mesh::SEARCH
+        || body.len() < 86
+        || payload.len() > crate::wire::relay::MAX_APP_PAYLOAD
+    {
+        return false;
+    }
+    // Unknown fields can precede rows. Only the decoder can identify the empty array.
+    if !body
+        .split(|&b| b == b'[')
+        .skip(1)
+        .any(|tail| tail.trim_ascii_start().starts_with(b"]"))
+    {
+        return false;
+    }
+    let Some(value) = parse(body) else {
+        return false;
+    };
+    // Requests take precedence even if they carry an extra "rows" member.
+    value.get("path").is_none()
+        && SearchResponse::from_value(&value)
+            .is_some_and(|r| r.chunk_index == 0 && r.final_chunk && r.rows.is_empty())
+}
+
 impl SearchResponse {
     /// Sign a chunk.
     ///
@@ -649,7 +687,11 @@ impl SearchResponse {
     /// ```
     #[must_use]
     pub fn from_json(bytes: &[u8]) -> Option<Self> {
-        let v = parse(bytes)?;
+        Self::from_value(&parse(bytes)?)
+    }
+
+    /// Decode a parsed response using the same checks for delivery and forwarding.
+    fn from_value(v: &Value) -> Option<Self> {
         let version = v.get("v")?.as_i32_lossy()?;
         let nonce_text = v.get("nonce")?.as_str()?;
         let sig_text = v.get("sig")?.as_str()?;
