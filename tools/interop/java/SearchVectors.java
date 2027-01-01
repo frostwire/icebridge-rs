@@ -110,6 +110,9 @@ final class SearchVectors {
     top.put("requester_seed", hex(seed(1)));
     top.put("responder_seed", hex(seed(2)));
 
+    IceBridgeTopology topology = IceBridgeTopology.get();
+    topology.applyForRole(IceBridgeConfig.Role.FORWARDER);
+    top.put("forwarder_search_peer_fanout", topology.searchPeerFanout());
     top.put("remaining_ttl", remainingTtl());
 
     // ---- requests: a signed request, forwarded copies, and a long keyword string ----

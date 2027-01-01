@@ -358,25 +358,26 @@ fn saved_exchange_key_survives_loading() {
     assert_eq!(file.identity().x25519_public(), file.x25519_public());
 }
 
-/// A registered holder needs no prior application traffic to receive a forwarded search.
+/// One forwarded search reaches all twelve registered holders without prior application traffic.
 #[test]
 fn run_forwards_only_when_enabled() {
-    run_search(true, false);
-    run_search(false, false);
+    run_search(true, false, 12);
+    run_search(false, false, 1);
 }
 
 /// The Java identity authenticates real traffic and keeps its file unchanged.
 #[test]
 fn run_with_java_identity() {
-    run_search(true, true);
+    run_search(true, true, 1);
 }
 
-fn run_search(forward: bool, java: bool) {
+fn run_search(forward: bool, java: bool, count: u8) {
     use icebridge::{
         app::service::Event,
         registry::{PeerRecord, Role},
     };
     use search::{node, torrent, Index};
+    use std::collections::{HashMap, HashSet};
     let dir = Fixture::new(if java { "java-run" } else { "search-run" });
     let saved = java.then(|| dir.saved());
     let key = match &saved {
@@ -417,17 +418,22 @@ fn run_search(forward: bool, java: bool) {
         .unwrap()
         .parse()
         .unwrap();
-    let mut row = torrent(4, "Ubuntu");
-    row.publisher = *icebridge::identity::Identity::from_seed(&[2; 32]).public();
-    let (holder, _) = node(
-        2,
-        Index {
-            torrents: vec![row],
-            ..Index::default()
-        },
-    );
+    let holders: Vec<_> = (4..4 + count)
+        .map(|seed| {
+            let mut row = torrent(seed, "Ubuntu");
+            row.publisher = *icebridge::identity::Identity::from_seed(&[seed; 32]).public();
+            node(
+                seed,
+                Index {
+                    torrents: vec![row],
+                    ..Index::default()
+                },
+            )
+            .0
+        })
+        .collect();
     let (asker, client) = node(1, Index::default());
-    for peer in [&holder, &asker] {
+    for peer in holders.iter().chain([&asker]) {
         assert!(peer.register(PeerRecord::new(
             key,
             "127.0.0.1".into(),
@@ -445,30 +451,39 @@ fn run_search(forward: bool, java: bool) {
         );
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(if forward { 30 } else { 10 });
-    loop {
-        client.search("ubuntu", 10, 3, &[key], 30000).unwrap();
-        asker.poll();
+    // Retry while the relay imports its registry. Each nonce gets a fresh peer sample.
+    let mut responders = HashMap::new();
+    let mut best = 0;
+    let mut retry = true;
+    while best < holders.len() && std::time::Instant::now() < deadline {
+        if retry {
+            client.search("ubuntu", 25, 3, &[key], 30000).unwrap();
+            asker.poll();
+        }
         let events = client.wait_events(Duration::from_secs(1));
-        for event in &events {
+        retry = events.is_empty();
+        for event in events {
             let Event::SearchResults {
-                responder, rows, ..
+                nonce,
+                responder,
+                rows,
             } = event
             else {
                 panic!("unexpected event {event:?}");
             };
             assert!(forward);
-            assert_eq!(responder, holder.public());
-            assert_eq!(rows[0].info_hash, [4; 20]);
-        }
-        if !events.is_empty() {
-            break;
-        }
-        if std::time::Instant::now() >= deadline {
-            assert!(!forward, "no signed holder row");
-            break;
+            let i = holders
+                .iter()
+                .position(|h| h.public() == &responder)
+                .unwrap();
+            assert_eq!(rows[0].info_hash, [4 + i as u8; 20]);
+            let seen = responders.entry(nonce).or_insert_with(HashSet::new);
+            seen.insert(responder);
+            best = best.max(seen.len());
         }
     }
     if forward {
+        assert_eq!(best, holders.len(), "distinct holders answering one search");
         assert_eq!(
             request(http, "/poll", Value::Null, true, 200),
             json!([]),

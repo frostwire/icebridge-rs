@@ -1,7 +1,9 @@
 0.0.6 (unreleased)
 
-  - A standalone relay can forward signed searches with --forward-searches
-    and keep a Java relay's identity with --identity-file identity.dat.
+  - With --forward-searches, a standalone relay forwards each signed search
+    to up to 32 peers, reserving a quarter of the slots for peers whose
+    keyword digests match. It can keep a Java relay's identity with
+    --identity-file identity.dat.
   - Relays found on the DHT are recognized even if they send a message
     while their identity is being looked up.
   - Search results with long names now arrive through relays. A group of

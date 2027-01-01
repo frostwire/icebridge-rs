@@ -94,6 +94,16 @@ const MAX_HANDSHAKES_PER_KEY: usize = 4;
 const MAX_REPLACEMENT_OVERFLOW: usize = 32;
 /// HELLO_ACKs one dial may have checked: a peer answers each of our few HELLOs once.
 const MAX_ACKS_PER_DIAL: u8 = 16;
+/// Peer limit per search or mesh hop for nodes that forward for others
+/// (Java's FORWARDER and BOTH roles).
+///
+/// ```
+/// use icebridge::node::{Config, FORWARDER_FANOUT};
+/// use icebridge::registry::Role;
+/// assert_eq!(Config::embedded(Role::Forwarder).mesh_fanout, FORWARDER_FANOUT);
+/// ```
+pub const FORWARDER_FANOUT: usize = 32;
+
 /// Mesh forwarding fan-out.
 const MESH_BROADCAST_FANOUT: usize = 6;
 
@@ -173,7 +183,7 @@ impl Config {
         Self {
             mesh_fanout: match role {
                 crate::registry::Role::Client => MESH_BROADCAST_FANOUT,
-                crate::registry::Role::Both | crate::registry::Role::Forwarder => 32,
+                crate::registry::Role::Both | crate::registry::Role::Forwarder => FORWARDER_FANOUT,
             },
             max_qps_per_key: 30.0,
             ..Self::default()

@@ -7,6 +7,15 @@ use common::vectors::{list, load, s, seed, unhex};
 use icebridge::app::search::{Collector, Row, SearchRequest, SearchResponse};
 use icebridge::identity::Identity;
 
+/// The relay uses the Java forwarder's search limit.
+#[test]
+fn forwarder_fanout_matches_java() {
+    assert_eq!(
+        load("app_search.json")["forwarder_search_peer_fanout"],
+        icebridge::node::FORWARDER_FANOUT
+    );
+}
+
 fn req_seed() -> [u8; 32] {
     seed(&load("app_search.json"), "requester_seed")
 }

@@ -52,6 +52,7 @@ pub(super) fn service(
 ) -> Result<(ServiceApp<Empty>, Client<Empty>), Failure> {
     let config = ServiceConfig {
         identity_difficulty: difficulty,
+        max_forward_targets: icebridge::node::FORWARDER_FANOUT,
         suppress_empty_answers: true,
         ..ServiceConfig::default()
     };
