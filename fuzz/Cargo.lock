@@ -209,6 +209,7 @@ version = "0.0.0"
 dependencies = [
  "icebridge-rs",
  "libfuzzer-sys",
+ "sha2",
 ]
 
 [[package]]

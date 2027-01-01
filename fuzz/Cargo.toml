@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 icebridge = { package = "icebridge-rs", path = "..", default-features = false }
+sha2 = "0.11"
 
 [workspace]
 
@@ -58,6 +59,13 @@ bench = false
 [[bin]]
 name = "discovery_control"
 path = "fuzz_targets/discovery_control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "service_message"
+path = "fuzz_targets/service_message.rs"
 test = false
 doc = false
 bench = false
