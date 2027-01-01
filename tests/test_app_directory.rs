@@ -98,6 +98,25 @@ fn test_the_oldest_entry_is_evicted_when_the_table_is_full() {
     );
 }
 
+/// Recent contact keeps the oldest peer and its digest in a full directory.
+#[test]
+fn recent_contact_preserves_the_oldest_peer_and_its_digest() {
+    let mut d = Directory::new(3, 0);
+    for (i, t) in [(1, 10), (2, 20), (3, 30)] {
+        d.apply_peer_meta(&key(i), caps::NONE, t);
+    }
+    let digest = IndexDigest::build(&["alpha"], 64);
+    d.set_index_digest(&key(1), &digest.to_bytes(), 35);
+    d.mark_contact(&key(1), 40);
+    d.apply_peer_meta(&key(4), caps::NONE, 50);
+
+    let peer = d
+        .get(&key(1))
+        .expect("recently contacted peer 1 was evicted");
+    assert_eq!(peer.index_digest, Some(digest));
+    assert!(d.get(&key(2)).is_none());
+}
+
 #[test]
 fn test_digests_are_set_cleared_and_checked() {
     let mut d = Directory::new(8, 0);

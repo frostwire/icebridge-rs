@@ -122,6 +122,11 @@ pub struct PeerEntry {
 }
 
 impl PeerEntry {
+    /// Eviction uses the insertion time until a later contact occurs.
+    fn last_activity_ms(&self) -> u64 {
+        self.last_contact_ms.max(self.last_updated_ms)
+    }
+
     /// Whether the entry is recent enough and has not failed repeatedly.
     fn is_live(&self, now_ms: u64) -> bool {
         if self.failures >= MAX_FAILURES {
@@ -147,7 +152,7 @@ impl PeerEntry {
 pub struct Directory {
     /// Entries by key.
     entries: HashMap<[u8; 32], PeerEntry>,
-    /// Most entries kept; the least recently updated is evicted beyond it.
+    /// Maximum number of peers before the directory evicts the least recently active peer.
     max_entries: usize,
     /// Leading zero bits of `SHA-1(key)` a key needs to become verified.
     difficulty: u32,
@@ -210,13 +215,13 @@ impl Directory {
         leading_zero_bits(Sha1::digest(key).as_slice()) >= self.difficulty
     }
 
-    /// Insert a fresh verified entry, evicting the least recently updated beyond the limit.
+    /// Insert a verified entry, evicting the least recently active peer if full.
     fn insert(&mut self, key: [u8; 32], capabilities: u64, now_ms: u64) -> &mut PeerEntry {
         if !self.entries.contains_key(&key) && self.entries.len() >= self.max_entries {
             if let Some(oldest) = self
                 .entries
                 .values()
-                .min_by_key(|e| e.last_updated_ms)
+                .min_by_key(|e| e.last_activity_ms())
                 .map(|e| e.public)
             {
                 self.entries.remove(&oldest);

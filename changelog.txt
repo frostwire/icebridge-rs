@@ -1,5 +1,7 @@
 0.0.6 (unreleased)
 
+  - When the peer directory fills up, it drops the least recently active
+    peer first, keeping active peers and their keyword digests for searches.
   - With --relay-profile, a busy relay sends fewer packets. On each connection
     it confirms every eight reliable packets, including message fragments,
     or after 100 ms from the first unconfirmed packet, whichever comes first.
