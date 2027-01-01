@@ -192,10 +192,7 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
     if args.iter().any(|a| a == "--relay-profile") {
         // A relay that carries traffic: batched cumulative acknowledgements and signature
         // verification, a global packet budget far above the Java node's 2000 per second.
-        cfg.ack_policy = AckPolicy::Delayed {
-            every: 8,
-            max_delay_ms: 5,
-        };
+        cfg.ack_policy = AckPolicy::RELAY;
         cfg.batch_verify = true;
         cfg.packet_rate_global = 500_000.0;
         cfg.max_sessions = 4096;

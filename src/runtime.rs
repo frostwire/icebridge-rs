@@ -492,7 +492,7 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
             let busy = last_rx.is_some_and(|t| t.elapsed() < Duration::from_micros(300));
             last_rx = Some(Instant::now());
             // Drain the burst without sleeping: one switch to non-blocking mode per burst, not per
-            // datagram. The node then verifies the burst together and acknowledges it once.
+            // datagram. The node then verifies the burst together.
             if busy && socket.set_nonblocking(true).is_ok() {
                 while count < MAX_BURST {
                     let Ok((n, from)) = socket.recv_from(&mut arena[count]) else {
@@ -511,7 +511,7 @@ fn run<A: App>(mut node: Node, socket: &UdpSocket, rx: &Receiver<Command>, mut a
                 };
             }
             node.on_datagrams(&mut host, &burst[..count]);
-            node.flush_acks(&mut host);
+            node.end_burst(&mut host);
             drain_app(&mut node, &mut host);
         }
         while let Ok(cmd) = rx.try_recv() {

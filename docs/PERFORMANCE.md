@@ -5,6 +5,12 @@ so absolute numbers are pessimistic and noisy; ratios are what to read). Reprodu
 with the commands given; CI runs the Criterion benchmarks and prints the medians in the run
 summary (compare absolute medians between runs, shared runners are noisy).
 
+The measurements below used a relay that acknowledged each receive burst. The current
+`--relay-profile` uses `AckPolicy::Timed` across bursts. It acknowledges each session after
+eight packets or 100 ms from its first unacknowledged packet, whichever comes first.
+A duplicate gets an immediate reply. A reply carrying the latest acknowledgement saves a
+separate packet.
+
 ## What dominates
 
 Every authenticated packet carries an Ed25519 signature, so the packet path is the cost of one
@@ -27,7 +33,7 @@ packet, and it does not grow with the number of sessions (1 versus 1000 is the s
 |---|---:|---:|
 | Java-compatible (one signed ack per packet, strict verification one by one) | 30.6 us | 31.6 us |
 | `AckPolicy::Delayed` (one cumulative ack per 8 packets and per burst) | 22.8 us | 24.5 us |
-| `AckPolicy::Delayed` + `batch_verify` (the relay profile) | 11.1 us | 12.0 us |
+| `AckPolicy::Delayed` + `batch_verify` (the earlier relay profile) | 11.1 us | 12.0 us |
 
 That is 2.6 times less CPU per packet for a relay that opts in, about 85 000 packets per second
 per core. The cumulative acknowledgement is wire-compatible (acks were always cumulative); batch

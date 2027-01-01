@@ -1,5 +1,7 @@
 //! Two nodes over real loopback UDP sockets, driven by the runtime threads.
 
+mod common;
+
 use icebridge::identity::Identity;
 use icebridge::node::{Config, ProbeState};
 use icebridge::registry::{PeerRecord, Role};
@@ -168,4 +170,78 @@ fn test_a_peer_registered_at_the_nodes_own_address_is_a_local_poll_client() {
         rx.recv_timeout(Duration::from_secs(5)).expect("local"),
         (client, b"for the poller".to_vec())
     );
+}
+
+/// The relay can confirm two separate receive bursts with a single ACK.
+#[test]
+fn test_one_ack_across_udp_bursts() {
+    use icebridge::node::AckPolicy;
+    use icebridge::wire::packet::PacketType;
+    use std::net::UdpSocket;
+    use std::time::SystemTime;
+
+    // The driver drains a burst before calling the app. Send the second datagram
+    // here so it starts a new burst without waiting for another thread to run.
+    struct NextBurst(std::sync::mpsc::Receiver<(UdpSocket, Vec<u8>)>);
+    impl App for NextBurst {
+        fn on_message(&mut self, _: &[u8; 32], _: &[u8]) -> bool {
+            if let Ok((socket, packet)) = self.0.try_recv() {
+                socket.send(&packet).expect("second");
+            }
+            true
+        }
+    }
+
+    let (tx, rx) = channel();
+    let cfg = Config {
+        ack_policy: AckPolicy::RELAY,
+        batch_verify: true,
+        ..easy()
+    };
+    let relay = spawn(
+        Identity::from_seed(&[1; 32]),
+        cfg,
+        "127.0.0.1:0".parse().expect("addr"),
+        NextBurst(rx),
+    )
+    .expect("spawn");
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    socket.connect(relay.local_addr()).expect("connect");
+    let timeout = Duration::from_secs(5);
+    socket.set_read_timeout(Some(timeout)).expect("timeout");
+    let mut peer = common::RawPeer::new(2, socket.local_addr().expect("addr"), 42, *relay.public());
+    let secs = SystemTime::UNIX_EPOCH.elapsed().expect("clock").as_secs();
+    let receive = || {
+        let mut buf = [0; 2048];
+        let len = socket.recv(&mut buf).expect("response");
+        buf[..len].to_vec()
+    };
+    let exchange = |packet: &[u8]| {
+        socket.send(packet).expect("send");
+        receive()
+    };
+    let hello = peer.hello_datagram(Some(relay.public()), secs);
+    assert!(peer.accept_ack(&exchange(&hello)));
+    let ready = exchange(&peer.protected(PacketType::HelloFinish, 0, 0, &[]));
+    assert_eq!(peer.open(&ready).expect("ready").0, PacketType::HelloReady);
+    // A suspended driver can legitimately time out between bursts. In that
+    // case drain both ACKs and try a fresh pair on the same connection.
+    for seq in [1, 3, 5] {
+        let first = peer.protected(PacketType::Data, seq, 0, b"a");
+        let second = peer.protected(PacketType::Data, seq + 1, 0, b"b");
+        tx.send((socket.try_clone().expect("socket"), second))
+            .expect("queue");
+        let before = relay.stats().0.packets_out;
+        let (ty, _, through, _) = peer.open(&exchange(&first)).expect("ack");
+        assert_eq!(ty, PacketType::DataAck);
+        if through == seq + 1 {
+            assert_eq!(relay.stats().0.packets_out, before + 1);
+            relay.shutdown();
+            return;
+        }
+        assert_eq!(through, seq);
+        let (ty, _, through, _) = peer.open(&receive()).expect("second ack");
+        assert_eq!((ty, through), (PacketType::DataAck, seq + 1));
+    }
+    panic!("every burst received a separate ACK");
 }

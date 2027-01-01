@@ -23,6 +23,8 @@ pub(crate) struct Buffered {
     pub(crate) ty: PacketType,
     /// Sequence number.
     pub(crate) sequence: u32,
+    /// Cumulative acknowledgement carried by this packet.
+    pub(crate) ack_through: u32,
     /// Payload (signature already removed).
     pub(crate) body: Vec<u8>,
 }
@@ -316,7 +318,13 @@ impl Session {
 
     /// Keep a verified packet that arrived ahead of a gap, until the missing packets arrive.
     /// False when it is outside the peer's window, already held, or the buffer is full.
-    pub(crate) fn buffer_ahead(&mut self, ty: PacketType, sequence: u32, body: &[u8]) -> bool {
+    pub(crate) fn buffer_ahead(
+        &mut self,
+        ty: PacketType,
+        sequence: u32,
+        ack_through: u32,
+        body: &[u8],
+    ) -> bool {
         // proven in verify/Proof.lean (`is_bufferable_spec`)
         if !crate::kernels::is_bufferable(self.received_through_remote, sequence)
             || self.buffered.contains_key(&sequence)
@@ -327,6 +335,7 @@ impl Session {
             sequence,
             Buffered {
                 ty,
+                ack_through,
                 sequence,
                 body: body.to_vec(),
             },

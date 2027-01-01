@@ -979,3 +979,39 @@ fn local_deliveries_keep_a_client_registered() {
         assert!(n.registry().lookup(&client).is_none());
     });
 }
+
+#[test]
+fn test_delayed_ack_beats_retransmission_on_a_300_ms_round_trip() {
+    let mut sim = Sim::new(1);
+    let a = sim.add(1, easy());
+    let b = sim.add(
+        2,
+        Config {
+            ack_policy: icebridge::node::AckPolicy::RELAY,
+            ..easy()
+        },
+    );
+    introduce(&mut sim, a, b);
+    let target = sim.public(b);
+    let (from, to) = (sim.machines[a].addr, sim.machines[b].addr);
+    sim.with(a, |node, host| node.probe(host, to, false));
+    sim.run_for(50);
+
+    // Drive each leg explicitly to give it exactly 150 ms in flight.
+    let sender = &mut sim.machines[a];
+    let before = sender.node.metrics().packets_out;
+    sender.host.now_ns = sim.now_ns;
+    assert!(sender.node.deliver(&mut sender.host, &target, b"hello"));
+    let (_, data) = sender.host.outbox.pop().expect("data");
+    sim.run_for(150);
+    assert!(sim.inject(b, from, &data).is_empty());
+    sim.now_ns += 100_000_000;
+    let relay = &mut sim.machines[b];
+    relay.host.now_ns = sim.now_ns;
+    relay.node.on_timeout(&mut relay.host);
+    let (_, ack) = relay.host.outbox.pop().expect("ack");
+    sim.run_for(150);
+    sim.inject(a, to, &ack);
+    sim.run_for(500);
+    assert_eq!(sim.machines[a].node.metrics().packets_out, before + 1);
+}

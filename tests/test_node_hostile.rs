@@ -340,7 +340,7 @@ fn delayed(every: u32, max_delay_ms: u64) -> (Sim, usize, RawPeer) {
     let mut sim = Sim::new(15);
     let cfg = Config {
         identity_difficulty: 0,
-        ack_policy: AckPolicy::Delayed {
+        ack_policy: AckPolicy::Timed {
             every,
             max_delay_ms,
         },
@@ -355,8 +355,8 @@ fn delayed(every: u32, max_delay_ms: u64) -> (Sim, usize, RawPeer) {
 
 #[test]
 fn test_delayed_acks_are_cumulative_and_leave_after_every_n_packets() {
-    let (mut sim, n, peer) = delayed(4, 50);
-    for seq in 1..=3u32 {
+    let (mut sim, n, peer) = delayed(8, 100);
+    for seq in 1..=7u32 {
         let out = sim.inject(
             n,
             peer.addr,
@@ -364,11 +364,11 @@ fn test_delayed_acks_are_cumulative_and_leave_after_every_n_packets() {
         );
         assert!(out.is_empty(), "packet {seq} must not be acknowledged yet");
     }
-    let out = sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 4, 0, b"d"));
+    let out = sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 8, 0, b"d"));
     assert_eq!(out.len(), 1);
     let (ty, _, ack, _) = peer.open(&out[0].1).expect("ack");
-    assert_eq!((ty, ack), (PacketType::DataAck, 4));
-    assert_eq!(sim.received(n).len(), 4);
+    assert_eq!((ty, ack), (PacketType::DataAck, 8));
+    assert_eq!(sim.received(n).len(), 8);
 }
 
 fn assert_delayed_ack_through_two(sim: &mut Sim, n: usize, peer: &RawPeer) {
@@ -842,4 +842,120 @@ fn empty_answer_is_acknowledged_without_forwarding() {
     let metrics = sim.machines[n].node.metrics();
     assert_eq!(metrics.relay_filtered, 1);
     assert_eq!(metrics.relay_dropped, 0);
+}
+
+#[test]
+fn test_delayed_ack_deadlines_start_with_each_sessions_first_packet() {
+    let (mut sim, n, a) = delayed(8, 100);
+    let mut b = RawPeer::new(51, addr(51, 7001), 99, sim.public(n));
+    sim.raw_handshake(n, &mut b, true);
+    let start = sim.now_ns;
+    for (ms, peer, seq) in [(0, &a, 1), (60, &a, 2), (60, &b, 1)] {
+        sim.now_ns = start + ms * 1_000_000;
+        let data = peer.protected(PacketType::Data, seq, 0, b"d");
+        assert!(sim.inject(n, peer.addr, &data).is_empty());
+    }
+    let m = &mut sim.machines[n];
+    for (ms, peer, through) in [(100, &a, 2), (160, &b, 1)] {
+        let due = start + ms * 1_000_000;
+        assert_eq!(m.node.next_deadline_ns(), Some(due));
+        m.host.now_ns = due;
+        m.node.on_timeout(&mut m.host);
+        let out = std::mem::take(&mut m.host.outbox);
+        assert_eq!(out.len(), 1, "only the session whose ACK is due");
+        assert_eq!(out[0].0, peer.addr);
+        let (ty, _, ack, _) = peer.open(&out[0].1).expect("ack");
+        assert_eq!((ty, ack), (PacketType::DataAck, through));
+    }
+}
+
+#[test]
+fn test_delayed_ack_is_capped_and_cancelled_on_shutdown() {
+    let (mut sim, n, peer) = delayed(8, 501);
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"d"));
+    let m = &mut sim.machines[n];
+    assert_eq!(m.node.next_deadline_ns(), Some(sim.now_ns + 200_000_000));
+    m.node.shutdown();
+    assert_eq!(m.node.next_deadline_ns(), None);
+}
+
+#[test]
+fn test_a_reply_carries_the_delayed_ack() {
+    let (mut sim, n, peer) = delayed(8, 100);
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"d"));
+    let m = &mut sim.machines[n];
+    assert!(m.node.deliver(&mut m.host, &peer.public(), b"reply"));
+    assert_eq!(peer.open(&m.host.outbox[0].1).expect("reply").2, 1);
+    m.host.now_ns += 100_000_000;
+    m.node.on_timeout(&mut m.host);
+    assert_eq!(
+        m.host.outbox.len(),
+        1,
+        "reply already acknowledged the data"
+    );
+}
+
+#[test]
+fn test_delayed_ack_does_not_follow_a_reused_id() {
+    let (mut sim, n, old) = delayed(8, 100);
+    sim.inject(n, old.addr, &old.protected(PacketType::Data, 1, 0, b"a"));
+    sim.run_for(60);
+    let mut replacement = RawPeer::new(50, addr(50, 7001), 99, sim.public(n));
+    sim.raw_handshake(n, &mut replacement, true);
+    let mut new = RawPeer::new(51, addr(51, 7002), old.cid, sim.public(n));
+    sim.raw_handshake(n, &mut new, true);
+    sim.inject(n, new.addr, &new.protected(PacketType::Data, 1, 0, b"b"));
+    let m = &mut sim.machines[n];
+    m.host.now_ns += 40_000_000;
+    m.node.on_timeout(&mut m.host);
+    assert!(
+        m.host.outbox.is_empty(),
+        "the dropped session owed this ACK"
+    );
+    assert_eq!(m.node.next_deadline_ns(), Some(sim.now_ns + 100_000_000));
+}
+
+#[test]
+fn test_idle_expiry_discards_a_delayed_ack_after_a_clock_jump() {
+    let (mut sim, n, peer) = delayed(8, 100);
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"d"));
+    let m = &mut sim.machines[n];
+    m.host.now_ns += 121_000_000_000;
+    m.node.on_timeout(&mut m.host);
+    assert_eq!(m.node.next_deadline_ns(), None);
+    assert!(m.host.outbox.is_empty(), "expired session sent an ACK");
+}
+
+#[test]
+fn test_relay_reply_only_covers_the_previous_packet() {
+    let (mut sim, n, peer) = delayed(8, 100);
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"d"));
+    sim.run_for(60);
+    // Forwarding back to the sender carries ACK 1 before packet 2 is accepted.
+    let mut frame = [0; 200];
+    let len = relay::encode(&mut frame, &peer.public(), &peer.public(), 3, b"echo").expect("frame");
+    let pkt = peer.protected(PacketType::Relay, 2, 0, &frame[..len]);
+    let out = sim.inject(n, peer.addr, &pkt);
+    assert_eq!(peer.open(&out[0].1).expect("reply").2, 1);
+    assert_eq!(
+        sim.machines[n].node.next_deadline_ns(),
+        Some(sim.now_ns + 100_000_000)
+    );
+}
+
+/// A packet released from a gap still acknowledges the data it saw.
+#[test]
+fn test_buffered_packet_keeps_its_own_ack() {
+    let (mut sim, n, peer) = delayed(8, 100);
+    let m = &mut sim.machines[n];
+    assert!(m.node.deliver(&mut m.host, &peer.public(), b"outbound"));
+    m.host.outbox.clear();
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 2, 1, b"b"));
+    sim.inject(n, peer.addr, &peer.protected(PacketType::Data, 1, 0, b"a"));
+    assert_eq!(sim.received(n).len(), 2);
+    assert_eq!(
+        sim.machines[n].node.pending_packets(),
+        0,
+        "packet 2 acknowledged the outbound data"
+    );
 }

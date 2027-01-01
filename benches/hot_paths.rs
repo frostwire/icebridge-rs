@@ -251,7 +251,7 @@ fn node_paths(c: &mut Criterion) {
     // The steady-state hot path: an authenticated DATA packet is looked up, verified and
     // delivered to the application, then acknowledged: one signed DATA_ACK per packet as the Java
     // node does ("immediate"), or one cumulative DATA_ACK per eight packets and per burst
-    // ("delayed", the relay profile).
+    // ("delayed", with an explicit flush after each burst).
     let delayed = AckPolicy::Delayed {
         every: 8,
         max_delay_ms: 5,

@@ -36,7 +36,7 @@ use crate::wire::packet::{
     self, PacketType, PacketView, HEADER_SIZE, MAX_FRAGMENT_PAYLOAD, MAX_WIRE_PAYLOAD,
 };
 use crate::wire::relay::{self, RelayView};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 
 /// Unwrap an `Option`, or return `$ret` from the enclosing function. The lookups it guards are
@@ -146,12 +146,15 @@ pub struct Config {
     pub ack_policy: AckPolicy,
 }
 
-/// When a node acknowledges data it has accepted.
+/// When a node acknowledges data it has accepted. Each session counts from its first
+/// unacknowledged packet. A duplicate gets an immediate reply. Sending data that carries
+/// the latest acknowledgement also clears the wait.
+/// Both delays are capped at 200 ms to leave time for network travel before peers retry at 500 ms.
 ///
 /// ```
 /// use icebridge::node::{AckPolicy, Config};
 /// let relay = Config {
-///     ack_policy: AckPolicy::Delayed { every: 8, max_delay_ms: 5 },
+///     ack_policy: AckPolicy::RELAY,
 ///     ..Config::default()
 /// };
 /// assert_ne!(relay.ack_policy, AckPolicy::Immediate);
@@ -160,15 +163,43 @@ pub struct Config {
 pub enum AckPolicy {
     /// One signed DATA_ACK per accepted packet, as the Java node does.
     Immediate,
-    /// One cumulative DATA_ACK per `every` accepted packets, or after `max_delay_ms`, or when the
-    /// driver calls [`Node::flush_acks`] at the end of a receive burst, whichever comes first.
+    /// Like [`Timed`](Self::Timed), but the UDP driver also flushes at the end of each receive burst.
     Delayed {
         /// Accepted packets that force an acknowledgement.
         every: u32,
-        /// Longest an acknowledgement may wait, milliseconds. Keep it far below the sender's 500 ms
-        /// retransmission interval.
+        /// Maximum wait in milliseconds.
         max_delay_ms: u64,
     },
+    /// Send one cumulative DATA_ACK when the count or time limit is reached, even across bursts.
+    Timed {
+        /// Accepted packets that force an acknowledgement.
+        every: u32,
+        /// Maximum wait in milliseconds.
+        max_delay_ms: u64,
+    },
+}
+
+impl AckPolicy {
+    /// The standalone relay profile confirms eight packets at once or waits up to 100 ms.
+    pub const RELAY: Self = Self::Timed {
+        every: 8,
+        max_delay_ms: 100,
+    };
+
+    /// Packet count and maximum delay for a session that can batch acknowledgements.
+    fn limits(self) -> Option<(u32, u64)> {
+        match self {
+            Self::Immediate => None,
+            Self::Delayed {
+                every,
+                max_delay_ms,
+            }
+            | Self::Timed {
+                every,
+                max_delay_ms,
+            } => Some((every, max_delay_ms.min(200))),
+        }
+    }
 }
 
 impl Config {
@@ -371,10 +402,8 @@ pub struct Node {
     closed: bool,
     /// Session cap in force.
     max_sessions: usize,
-    /// Sessions with an acknowledgement waiting to be sent.
-    ack_pending: Vec<u64>,
-    /// When the oldest waiting acknowledgement must go out, milliseconds.
-    ack_due_ms: Option<u64>,
+    /// One (deadline in ms, connection id) per waiting session. A fixed delay keeps these ordered.
+    ack_pending: VecDeque<(u64, u64)>,
     /// Signed messages of the burst being batch-verified, back to back.
     batch_msgs: Vec<u8>,
     /// The candidates of that burst.
@@ -477,8 +506,7 @@ impl Node {
             metrics: Metrics::default(),
             closed: false,
             max_sessions,
-            ack_pending: Vec::new(),
-            ack_due_ms: None,
+            ack_pending: VecDeque::new(),
             batch_msgs: Vec::new(),
             batch_cands: Vec::new(),
         }
@@ -640,7 +668,7 @@ impl Node {
     #[must_use]
     pub fn next_deadline_ns(&self) -> Option<u64> {
         let timer = self.timers.first().map(|&(ms, _)| ms);
-        match (timer, self.ack_due_ms) {
+        match (timer, self.ack_pending.front().map(|&(ms, _)| ms)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -933,6 +961,9 @@ impl Node {
         let Some(mut s) = self.sessions.remove(&cid) else {
             return;
         };
+        if s.ack_unsent > 0 {
+            self.cancel_ack(cid);
+        }
         if let Some(d) = s.deadline_ms.take() {
             self.timers.remove(&(d, cid));
         }
@@ -1232,6 +1263,8 @@ impl Node {
         let transcript = s.transcript;
         let mut highest = 0u32;
         let mut any_sent = false;
+        let received = s.received_through_remote();
+        let mut carried_ack = false;
         for p in s.pending_mut() {
             if p.sequence != 0 && !authenticated {
                 continue;
@@ -1263,9 +1296,14 @@ impl Node {
             self.metrics.packets_out += 1;
             self.metrics.bytes_out += n as u64;
             host.transmit(remote_addr, &p.wire);
+            carried_ack |= p.ack_through == received;
         }
         if any_sent {
             s.mark_sent(highest);
+        }
+        if carried_ack && s.ack_unsent > 0 {
+            s.ack_unsent = 0;
+            self.cancel_ack(cid);
         }
         if failed {
             self.drop_session(cid);
@@ -1338,6 +1376,18 @@ impl Node {
     /// assert_eq!(node.metrics().packets_in, 0);
     /// ```
     pub fn on_datagram<H: Host>(&mut self, host: &mut H, from: SocketAddr, data: &[u8]) {
+        let now_ms = host.now_ns() / 1_000_000;
+        self.on_datagram_at(host, from, data, now_ms);
+    }
+
+    /// Use the same arrival time for the whole chunk so ACK deadlines stay in queue order.
+    fn on_datagram_at<H: Host>(
+        &mut self,
+        host: &mut H,
+        from: SocketAddr,
+        data: &[u8],
+        now_ms: u64,
+    ) {
         if self.closed || !valid_address(&from) {
             return;
         }
@@ -1346,7 +1396,6 @@ impl Node {
         };
         self.metrics.packets_in += 1;
         self.metrics.bytes_in += data.len() as u64;
-        let now_ms = host.now_ns() / 1_000_000;
         let ty = view.packet_type();
         if matches!(ty, PacketType::HolePunch | PacketType::HolePunchResponse) {
             return;
@@ -1478,21 +1527,10 @@ impl Node {
         let s = some_or!(self.sessions.get(&pkt.cid));
         let received = s.received_through_remote();
         if pkt.seq <= received {
-            let ack = received;
-            if let Some(s) = self.sessions.get_mut(&pkt.cid) {
-                s.ack_unsent = 0;
+            if s.ack_unsent > 0 {
+                self.cancel_ack(pkt.cid);
             }
-            self.send_protected(
-                host,
-                from,
-                &PacketMeta {
-                    ty: PacketType::DataAck,
-                    cid: pkt.cid,
-                    sequence: 0,
-                    ack_through: ack,
-                },
-                &[],
-            );
+            self.send_ack(host, pkt.cid);
             return;
         }
         if pkt.seq != received.wrapping_add(1) {
@@ -1507,11 +1545,10 @@ impl Node {
                     | PacketType::RelayResponse
             ) {
                 let s = some_or!(self.sessions.get_mut(&pkt.cid));
-                s.buffer_ahead(pkt.ty, pkt.seq, pkt.body);
+                s.buffer_ahead(pkt.ty, pkt.seq, pkt.ack, pkt.body);
             }
             return;
         }
-        let first = s.ack_unsent == 0;
         if !self.accept_in_order(host, &pkt, &peer, now_ms) {
             return;
         }
@@ -1525,7 +1562,7 @@ impl Node {
                 ty: next.ty,
                 cid: pkt.cid,
                 seq: next.sequence,
-                ack: pkt.ack,
+                ack: next.ack_through,
                 body: &next.body,
             };
             if !self.accept_in_order(host, &early, &peer, now_ms) {
@@ -1535,18 +1572,8 @@ impl Node {
                 break;
             }
         }
-        let s = some_or!(self.sessions.get(&pkt.cid));
-        match self.cfg.ack_policy {
-            AckPolicy::Delayed {
-                every,
-                max_delay_ms,
-            } if s.ack_unsent < every => {
-                if first {
-                    self.ack_pending.push(pkt.cid);
-                    self.ack_due_ms.get_or_insert(now_ms + max_delay_ms);
-                }
-            }
-            _ => self.send_ack(host, pkt.cid),
+        if self.cfg.ack_policy == AckPolicy::Immediate {
+            self.send_ack(host, pkt.cid);
         }
         self.flush(host, pkt.cid);
         self.reschedule(pkt.cid);
@@ -1584,9 +1611,27 @@ impl Node {
             let s = some_or!(self.sessions.get_mut(&pkt.cid), false);
             s.receive_remote(pkt.seq, now_ms);
             s.ack_local(pkt.ack, &mut self.totals);
-            s.ack_unsent += 1;
+            // Forwarding may itself have acknowledged earlier packets, so count only now.
+            if let Some((every, max_delay_ms)) = self.cfg.ack_policy.limits() {
+                s.ack_unsent += 1;
+                if s.ack_unsent >= every || max_delay_ms == 0 {
+                    if s.ack_unsent > 1 {
+                        self.cancel_ack(pkt.cid);
+                    }
+                    self.send_ack(host, pkt.cid);
+                } else if s.ack_unsent == 1 {
+                    self.ack_pending.push_back((now_ms + max_delay_ms, pkt.cid));
+                }
+            }
         }
         accepted
+    }
+
+    /// Remove an early acknowledgement or a departing session. Normal expiry just pops the front.
+    fn cancel_ack(&mut self, cid: u64) {
+        if let Some(i) = self.ack_pending.iter().position(|&(_, id)| id == cid) {
+            self.ack_pending.remove(i);
+        }
     }
 
     /// Send the cumulative acknowledgement of a session now.
@@ -1607,9 +1652,8 @@ impl Node {
         );
     }
 
-    /// Send every acknowledgement that is waiting. With [`AckPolicy::Delayed`] a driver calls this
-    /// at the end of each receive burst so acknowledgements leave as soon as the burst is read; the
-    /// node also calls it from [`Node::on_timeout`] when the delay expires.
+    /// Send all waiting acknowledgements now. The UDP driver does this after each burst
+    /// only for [`AckPolicy::Delayed`]. Otherwise [`Node::on_timeout`] sends just those due.
     ///
     /// ```
     /// use icebridge::identity::Identity;
@@ -1621,11 +1665,24 @@ impl Node {
     /// assert!(host.sent.is_empty());
     /// ```
     pub fn flush_acks<H: Host>(&mut self, host: &mut H) {
-        self.ack_due_ms = None;
-        for cid in std::mem::take(&mut self.ack_pending) {
-            if self.sessions.get(&cid).is_some_and(|s| s.ack_unsent > 0) {
-                self.send_ack(host, cid);
+        self.flush_due_acks(host, u64::MAX);
+    }
+
+    /// Apply the UDP driver's burst boundary without shortening timed waits.
+    pub(crate) fn end_burst<H: Host>(&mut self, host: &mut H) {
+        if matches!(self.cfg.ack_policy, AckPolicy::Delayed { .. }) {
+            self.flush_acks(host);
+        }
+    }
+
+    /// Drain the queue through the given deadline.
+    fn flush_due_acks<H: Host>(&mut self, host: &mut H, now_ms: u64) {
+        while let Some(&(due, cid)) = self.ack_pending.front() {
+            if due > now_ms {
+                break;
             }
+            self.ack_pending.pop_front();
+            self.send_ack(host, cid);
         }
     }
 
@@ -2248,7 +2305,7 @@ impl Node {
             let cand = self.batch_cands.get(next).filter(|c| c.index == index);
             let Some(c) = cand else {
                 if !refused[index] {
-                    self.on_datagram(host, d.from, d.data);
+                    self.on_datagram_at(host, d.from, d.data, now_ms);
                 }
                 continue;
             };
@@ -2434,9 +2491,6 @@ impl Node {
         }
         let now_ms = host.now_ns() / 1_000_000;
         self.sweep_registry(host);
-        if self.ack_due_ms.is_some_and(|d| d <= now_ms) {
-            self.flush_acks(host);
-        }
         while let Some(&(d, cid)) = self.timers.first() {
             if d > now_ms {
                 break;
@@ -2447,6 +2501,8 @@ impl Node {
             }
             self.service(host, cid, now_ms);
         }
+        // A late wake may have expired sessions that owed an acknowledgement.
+        self.flush_due_acks(host, now_ms);
     }
 
     /// One retransmit-and-evict pass over a session.

@@ -1,5 +1,8 @@
 0.0.6 (unreleased)
 
+  - With --relay-profile, a busy relay sends fewer packets. On each connection
+    it confirms every eight reliable packets, including message fragments,
+    or after 100 ms from the first unconfirmed packet, whichever comes first.
   - A node no longer answers a forwarded search just to say it found
     nothing. Only a direct question with TTL 1 waits for that. Relays with
     --forward-searches also stop passing such answers on, which older

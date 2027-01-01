@@ -231,3 +231,39 @@ fn test_burst_members_that_cannot_be_verified_are_skipped_without_side_effects()
     let got: Vec<&[u8]> = sim.received(n).iter().map(|r| r.1.as_slice()).collect();
     assert_eq!(got, [&b"the only good one"[..], &b"and its successor"[..]]);
 }
+
+/// A fallback and a verified candidate share the chunk's arrival time.
+#[test]
+fn test_mixed_batch_keeps_ack_deadlines_in_order() {
+    let (mut sim, n, a) = setup(
+        Config {
+            ack_policy: AckPolicy::RELAY,
+            ..batch_cfg()
+        },
+        6,
+    );
+    let mut b = common::RawPeer::new(51, addr(51, 7001), 99, sim.public(n));
+    sim.raw_handshake(n, &mut b, true);
+    // Fill the send window. ACK 33 only becomes valid after ACK 32 releases
+    // packet 33, so the second datagram takes the single-packet path.
+    let m = &mut sim.machines[n];
+    for _ in 0..33 {
+        assert!(m.node.deliver(&mut m.host, &a.public(), b"x"));
+    }
+    assert_eq!(m.host.outbox.len(), 32);
+    m.host.outbox.clear();
+    m.host.transmit_ns = 10_000_000;
+    let burst = [
+        (a.addr, a.protected(PacketType::DataAck, 0, 32, &[])),
+        (a.addr, a.protected(PacketType::Data, 1, 33, b"a")),
+        (b.addr, b.protected(PacketType::Data, 1, 0, b"b")),
+    ];
+    sim.inject_burst(n, &burst);
+    assert_eq!(sim.received(n).len(), 2);
+    let m = &mut sim.machines[n];
+    assert_eq!(
+        m.node.next_deadline_ns(),
+        Some(sim.now_ns + 100_000_000),
+        "fallback delayed the next session's ACK"
+    );
+}

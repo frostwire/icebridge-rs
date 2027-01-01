@@ -29,6 +29,8 @@ impl Rng {
 
 /// What one node sees of the world.
 pub struct SimHost {
+    /// Simulated time spent sending each datagram.
+    pub transmit_ns: u64,
     pub now_ns: u64,
     pub wall_ms: u64,
     pub rng: Rng,
@@ -57,6 +59,7 @@ impl Host for SimHost {
         }
     }
     fn transmit(&mut self, to: SocketAddr, datagram: &[u8]) {
+        self.now_ns += self.transmit_ns;
         self.outbox.push((to, datagram.to_vec()));
     }
     fn on_message(&mut self, source: &[u8; 32], payload: &[u8]) -> bool {
@@ -160,6 +163,7 @@ impl Sim {
         cfg.local_addr = Some(a);
         let node = Node::new(Identity::from_seed(&[seed_byte; 32]), cfg);
         let host = SimHost {
+            transmit_ns: 0,
             now_ns: self.now_ns,
             wall_ms: 1_764_806_400_000,
             rng: Rng(0xC0FFEE ^ u64::from(seed_byte)),
