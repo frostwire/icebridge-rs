@@ -346,6 +346,45 @@ impl Drop for ControlServer {
     }
 }
 
+/// A connection as its worker reads it, within the read timeout set on the stream.
+#[derive(Clone, Copy)]
+struct Incoming<'a> {
+    /// The connection.
+    stream: &'a TcpStream,
+    /// The server stops.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    stop: &'a AtomicBool,
+}
+
+impl Read for Incoming<'_> {
+    #[cfg(not(windows))]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buf)
+    }
+
+    /// On Windows, shutting the socket down does not wake a read that waits already
+    /// (rust-lang/rust#31657), so it looks up now and then whether the server stops.
+    #[cfg(windows)]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        const LOOK_UP: Duration = Duration::from_millis(250);
+        let end = self.stream.read_timeout()?.map(|t| Instant::now() + t);
+        loop {
+            let left = end.map_or(LOOK_UP, |end| end.saturating_duration_since(Instant::now()));
+            let wait = left.clamp(MIN_SOCKET_TIMEOUT, LOOK_UP);
+            self.stream.set_read_timeout(Some(wait))?;
+            match self.stream.read(buf) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) && left > wait
+                        && !self.stop.load(Ordering::Relaxed) => {}
+                result => return result,
+            }
+        }
+    }
+}
+
 /// Outcome of reading one line of the HTTP head.
 enum HeadLine {
     /// Clean EOF before any bytes of this line.
@@ -362,7 +401,7 @@ enum HeadLine {
 /// the request and shrinking the socket read timeout on every syscall so a trickling client cannot
 /// extend it.
 fn read_head_line(
-    reader: &mut BufReader<&TcpStream>,
+    reader: &mut BufReader<Incoming<'_>>,
     stream: &TcpStream,
     head_bytes: &mut usize,
     wait_first: Duration,
@@ -418,7 +457,7 @@ fn read_head_line(
 
 /// Read `length` body bytes before `deadline`, updating the socket read timeout before each read.
 fn read_body_deadline(
-    reader: &mut BufReader<&TcpStream>,
+    reader: &mut BufReader<Incoming<'_>>,
     stream: &TcpStream,
     length: usize,
     deadline: Instant,
@@ -470,10 +509,12 @@ fn serve<B: Backend>(
     stop: &AtomicBool,
     timeouts: Timeouts,
 ) -> io::Result<()> {
-    let mut reader = BufReader::new(stream);
+    let incoming = Incoming { stream, stop };
+    let mut reader = BufReader::new(incoming);
     let bad_request = |message: &str, deadline| {
         reject(
             stream,
+            incoming,
             400,
             &super::error_json(message),
             timeouts.write,
@@ -555,7 +596,7 @@ fn serve<B: Backend>(
         }
         if length > MAX_BODY_BYTES {
             if let Err((status, json)) = api.authorize(target, token.as_deref(), length) {
-                return reject(stream, status, &json, timeouts.write, deadline);
+                return reject(stream, incoming, status, &json, timeouts.write, deadline);
             }
         }
         let deadline = deadline.unwrap_or_else(|| Instant::now() + timeouts.request);

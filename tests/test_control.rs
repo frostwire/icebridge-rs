@@ -1285,7 +1285,15 @@ fn early_rejection_caps_the_write_timeout() {
     client.write_all(&[0; MAX_BODY_BYTES]).unwrap();
     let budget = Duration::from_secs(1);
     let deadline = Instant::now() + budget;
-    reply::reject(&server, 400, "{}", Duration::from_secs(5), Some(deadline)).unwrap();
+    reply::reject(
+        &server,
+        &server,
+        400,
+        "{}",
+        Duration::from_secs(5),
+        Some(deadline),
+    )
+    .unwrap();
     let timeout = server.write_timeout().unwrap().unwrap();
     assert!(timeout <= budget, "rejection write timeout was {timeout:?}");
 }

@@ -65,7 +65,8 @@ pub(super) fn respond(
 /// Closing with unread input can reset the connection and truncate the reply.
 /// Send EOF first, then discard queued input within the original request budget.
 pub(super) fn reject(
-    mut stream: &TcpStream,
+    stream: &TcpStream,
+    mut incoming: impl Read,
     status: u16,
     body: &str,
     write_timeout: Duration,
@@ -82,7 +83,7 @@ pub(super) fn reject(
     while left > 0 {
         stream.set_read_timeout(Some(remaining_until(deadline)?))?;
         let limit = left.min(buf.len());
-        match stream.read(&mut buf[..limit]) {
+        match incoming.read(&mut buf[..limit]) {
             Ok(0) => break,
             Ok(n) => left -= n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
