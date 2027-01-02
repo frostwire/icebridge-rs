@@ -331,6 +331,8 @@ pub struct Service<I: LocalIndex> {
     outbox: Vec<Outbound>,
     /// Results for the caller.
     events: Vec<Event>,
+    /// Paired with the driver's service mutex. A waiter holds a clone while unlocked.
+    pub(super) event_ready: std::sync::Arc<std::sync::Condvar>,
 }
 
 /// Wrap a payload in an IBP1 envelope.
@@ -409,6 +411,7 @@ impl<I: LocalIndex> Service<I> {
             fetches: HashMap::new(),
             outbox: Vec::new(),
             events: Vec::new(),
+            event_ready: Default::default(),
         }
     }
 
@@ -522,6 +525,12 @@ impl<I: LocalIndex> Service<I> {
     /// ```
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
+    }
+
+    /// One waiter drains the entire queue.
+    fn push_event(&mut self, event: Event) {
+        self.events.push(event);
+        self.event_ready.notify_one();
     }
 
     /// The next random number (xorshift64*).
@@ -852,7 +861,7 @@ impl<I: LocalIndex> Service<I> {
                     .filter(|e| seen.insert(e.info_hash_hex.clone()))
                     .collect();
                 self.browses.remove(&target);
-                self.events.push(Event::Catalog {
+                self.push_event(Event::Catalog {
                     peer: target,
                     entries,
                 });
@@ -971,7 +980,7 @@ impl<I: LocalIndex> Service<I> {
         };
         if let Some(code) = chunk.error.clone() {
             self.fetches.remove(&key);
-            self.events.push(Event::TorrentRefused {
+            self.push_event(Event::TorrentRefused {
                 holder: key.0,
                 info_hash: key.1,
                 code,
@@ -1009,7 +1018,7 @@ impl<I: LocalIndex> Service<I> {
         };
         if conflict {
             self.fetches.remove(&key);
-            self.events.push(Event::TorrentFailed {
+            self.push_event(Event::TorrentFailed {
                 holder: key.0,
                 info_hash: key.1,
             });
@@ -1019,7 +1028,7 @@ impl<I: LocalIndex> Service<I> {
         let list: Vec<MetadataChunk> = fetch.chunks.values().cloned().collect();
         if let Some(bytes) = metadata::assemble(&list) {
             self.fetches.remove(&key);
-            self.events.push(Event::Torrent {
+            self.push_event(Event::Torrent {
                 holder: key.0,
                 info_hash: key.1,
                 bytes,
@@ -1099,7 +1108,7 @@ impl<I: LocalIndex> Service<I> {
             .iter()
             .flat_map(|r| r.rows.iter().cloned())
             .collect();
-        self.events.push(Event::SearchResults {
+        self.push_event(Event::SearchResults {
             nonce: id,
             responder: holder,
             rows,

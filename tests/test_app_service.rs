@@ -1342,3 +1342,55 @@ fn test_search_answer_with_an_oversized_row() {
         "send the oversized row alone"
     );
 }
+
+/// An idle wait lasts until its deadline, even after lock poisoning.
+#[test]
+fn idle_wait_reaches_its_deadline() {
+    use icebridge::app::driver::ServiceApp;
+    use std::time::{Duration, Instant};
+
+    let (_, client) = ServiceApp::new(service(1, Index::default(), config()));
+    let shared = client.shared().clone();
+    assert!(std::thread::spawn(move || {
+        let _guard = shared.lock().unwrap();
+        panic!("poison the service");
+    })
+    .join()
+    .is_err());
+    let timeout = Duration::from_millis(200);
+    let start = Instant::now();
+    assert!(client.wait_events(timeout).is_empty());
+    assert!(start.elapsed() >= timeout);
+}
+
+/// Each answer delivered through the shared service wakes one of two waiting clients.
+#[test]
+fn shared_answers_end_long_waits() {
+    use icebridge::app::driver::{lock, ServiceApp};
+    use std::time::Duration;
+
+    let (_, client) = ServiceApp::new(service(1, Index::default(), config()));
+    let mut peer = service(2, big_index(), config());
+    let (ready, started) = std::sync::mpsc::sync_channel(0);
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                send.send(client.wait_events(Duration::from_secs(15)))
+                    .unwrap();
+            });
+            started.recv().unwrap();
+        }
+        for query in ["ubuntu", "fedora"] {
+            let nonce = lock(client.shared())
+                .search(query, 10, 1, &[*peer.public()], NOW_MS, WALL, 1000)
+                .unwrap();
+            pump(&mut lock(client.shared()), &mut peer);
+            let events = recv.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(
+                matches!(&events[..], [Event::SearchResults { nonce: id, .. }] if *id == nonce)
+            );
+        }
+    });
+}

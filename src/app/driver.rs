@@ -160,7 +160,8 @@ impl<I: LocalIndex + Send + 'static> Clone for Client<I> {
 }
 
 impl<I: LocalIndex + Send + 'static> Client<I> {
-    /// The shared service, for anything the client does not wrap.
+    /// The shared service, for anything the client does not wrap. Change it in place: a thread in
+    /// [`Client::wait_events`] is not woken by a service put in its place.
     ///
     /// ```
     /// use icebridge::app::driver::ServiceApp;
@@ -271,13 +272,18 @@ impl<I: LocalIndex + Send + 'static> Client<I> {
     /// ```
     #[must_use]
     pub fn wait_events(&self, timeout: std::time::Duration) -> Vec<super::service::Event> {
-        let deadline = Instant::now() + timeout;
+        let start = Instant::now();
+        let mut service = lock(&self.shared);
+        let ready = Arc::clone(&service.event_ready);
         loop {
-            let events = lock(&self.shared).take_events();
-            if !events.is_empty() || Instant::now() >= deadline {
+            let events = service.take_events();
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if !events.is_empty() || remaining.is_zero() {
                 return events;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            (service, _) = ready
+                .wait_timeout(service, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }

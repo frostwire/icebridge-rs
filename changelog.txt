@@ -1,5 +1,7 @@
 0.0.6 (unreleased)
 
+  - A client that waits for results sleeps until they arrive or the wait
+    ends. It used to look for them every 5 ms.
   - If the relay cannot read a seed file, it now names the file and explains why.
     Invalid seeds are rejected without printing the key.
   - Android apps can start and stop a relay in their own process and reuse
