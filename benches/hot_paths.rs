@@ -1,5 +1,5 @@
 //! Criterion benchmarks of every packet-path building block: decode, encode, sign, verify,
-//! session lookup and the whole `on_datagram` path for authenticated data.
+//! search holder selection, session lookup and the whole `on_datagram` path for authenticated data.
 //!
 //! Run `cargo bench`. CI prints the medians in the run summary; compare absolute numbers across
 //! runs, since shared runners are noisy.
@@ -7,12 +7,15 @@
 #![allow(missing_docs, clippy::missing_docs_in_private_items)] // benchmark helpers and criterion_group!
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+use icebridge::app::digest::{IndexDigest, DEFAULT_BYTES};
+use icebridge::app::directory::Directory;
 use icebridge::auth::{self, PacketMeta};
 use icebridge::host::Host;
 use icebridge::identity::{Identity, PeerKey};
 use icebridge::node::{AckPolicy, Config, Datagram, Node};
 use icebridge::wire::packet::{self, PacketType, PacketView};
 use icebridge::wire::relay::{self, RelayView};
+use std::collections::HashSet;
 use std::hint::black_box;
 use std::net::SocketAddr;
 
@@ -306,5 +309,29 @@ fn node_paths(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, codecs, crypto, node_paths);
+/// One in ten peers has all the words. The rest advertise unrelated content.
+fn matching_holders(c: &mut Criterion) {
+    let mut group = c.benchmark_group("matching_holders");
+    group.throughput(Throughput::Elements(1000));
+    let mut directory = Directory::new(1000, 0);
+    let words: Vec<_> = (0..256).map(|i| format!("{i:03}")).collect();
+    let hit = IndexDigest::build(&words, DEFAULT_BYTES).to_bytes();
+    let miss = IndexDigest::build(&["unrelated"], DEFAULT_BYTES).to_bytes();
+    for i in 0..1000_u32 {
+        let mut key = [0; 32];
+        key[..4].copy_from_slice(&i.to_be_bytes());
+        directory.set_index_digest(&key, if i % 10 == 0 { &hit } else { &miss }, 1);
+    }
+    assert_eq!(directory.digest_count(1), 1000);
+    let exclude = HashSet::new();
+    for n in [3, 256] {
+        let keywords = words[..n].join(" ");
+        group.bench_function(format!("{n}_words"), |b| {
+            b.iter(|| black_box(directory.matching_holders(black_box(&keywords), 8, &exclude, 1)))
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, codecs, crypto, node_paths, matching_holders);
 criterion_main!(benches);

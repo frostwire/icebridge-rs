@@ -23,7 +23,7 @@
 //! ```
 
 use super::catalog::{self, BrowseRequest, Entry};
-use super::digest::{tokenize, IndexDigest};
+use super::digest::{tokenize, IndexDigest, QueryHashes};
 use super::directory::{caps, Directory, DEFAULT_MAX_ENTRIES};
 use super::metadata::{self, MetadataChunk, MetadataRequest};
 use super::search::{Collector, Row, SearchRequest, SearchResponse, MAX_STREAM_BYTES};
@@ -750,13 +750,13 @@ impl<I: LocalIndex> Service<I> {
         let m = self.config.max_forward_targets;
         let mut exclude: HashSet<[u8; 32]> = request.path.iter().copied().collect();
         exclude.extend([*source, request.requester, own]);
+        let query = QueryHashes::new(&tokenize(&request.keywords));
         let holder_budget = (m / 4).max(1).min(m);
-        let mut sampled =
-            self.directory
-                .matching_holders(&request.keywords, holder_budget, &exclude, now_ms);
+        let mut sampled = self
+            .directory
+            .holders_for_query(&query, holder_budget, &exclude, now_ms);
         exclude.extend(sampled.iter().copied());
         if sampled.len() < m {
-            let tokens = tokenize(&request.keywords);
             let want = m - sampled.len();
             let mut rng = self.next_random();
             let mut draw = move || {
@@ -776,7 +776,7 @@ impl<I: LocalIndex> Service<I> {
                 if sampled.len() >= m {
                     break;
                 }
-                if !self.directory.cluster_allows(&relay, &tokens) {
+                if !self.directory.cluster_allows_query(&relay, &query) {
                     continue;
                 }
                 exclude.insert(relay);

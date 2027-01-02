@@ -1,6 +1,6 @@
 //! The peer directory: who is live, who may be verified, who is chosen to receive a search.
 
-use icebridge::app::digest::IndexDigest;
+use icebridge::app::digest::{tokenize, IndexDigest};
 use icebridge::app::directory::{
     caps, meets_difficulty, Directory, AFFIRM_TTL_MS, CONTACT_TTL_MS, MAX_FAILURES,
 };
@@ -143,6 +143,10 @@ fn test_digests_are_set_cleared_and_checked() {
     d.set_cluster_digest(&key(2), &cluster, 9);
     assert!(d.get(&key(3)).unwrap().cluster_digest.is_some());
     assert!(d.get(&key(2)).unwrap().cluster_digest.is_some());
+    assert!(
+        d.cluster_allows(&key(1), &["absent".to_string()]),
+        "a known peer without a cluster digest is not filtered"
+    );
     let tokens = vec!["ubuntu".to_string()];
     assert!(d.cluster_allows(&key(3), &tokens));
     assert!(!d.cluster_allows(&key(3), &["zzzzzzz".to_string()]));
@@ -245,4 +249,48 @@ fn test_sampling_respects_capabilities_exclusions_limits_and_trust() {
         }
     }
     assert!(first > 150, "trusted peer led {first} of 200 draws");
+}
+
+/// Holder selection agrees with separate routing and scoring across mixed filter sizes.
+#[test]
+fn holders_match_public_digest_checks_in_rank_order() {
+    use std::cmp::Reverse;
+
+    let keywords = "Alpha béta gamma alpha";
+    let tokens = tokenize(keywords);
+    let mut directory = Directory::new(64, 0);
+    let mut expected = Vec::new();
+    let mut id = 0;
+    let noise: Vec<_> = (0..1024).map(|i| format!("other{i}")).collect();
+    for power in 6..=14 {
+        let bytes = 1 << power;
+        let unrelated = IndexDigest::build(&noise, bytes);
+        if bytes == 64 {
+            assert!(
+                unrelated.routes(&tokens),
+                "small filter gives a false positive"
+            );
+        }
+        for digest in [
+            IndexDigest::build(&["alpha"], bytes),
+            IndexDigest::build(&["beta gamma"], bytes),
+            IndexDigest::build(&[keywords], bytes),
+            unrelated,
+        ] {
+            id += 1;
+            let peer = key(id);
+            let trust = id % 3;
+            directory.set_index_digest(&peer, &digest.to_bytes(), 1);
+            directory.set_trust(&peer, f64::from(trust));
+            if digest.routes(&tokens) {
+                expected.push((Reverse(digest.match_count(&tokens)), Reverse(trust), peer));
+            }
+        }
+    }
+    expected.sort_unstable();
+    let ranked: Vec<_> = expected.into_iter().map(|(_, _, peer)| peer).collect();
+    assert_eq!(
+        directory.matching_holders(keywords, 64, &HashSet::new(), 1),
+        ranked
+    );
 }

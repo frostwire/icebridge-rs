@@ -15,7 +15,7 @@
 //! assert!(dir.get(&[1; 32]).is_some_and(|e| e.capabilities & caps::RELAY != 0));
 //! ```
 
-use super::digest::{tokenize, IndexDigest};
+use super::digest::{tokenize, IndexDigest, QueryHashes};
 use crate::identity::{leading_zero_bits, Identity};
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
@@ -433,13 +433,23 @@ impl Directory {
     /// ```
     #[must_use]
     pub fn cluster_allows(&self, key: &[u8; 32], query_tokens: &[String]) -> bool {
-        if query_tokens.is_empty() {
-            return true;
-        }
-        self.entries
-            .get(key)
-            .and_then(|e| e.cluster_digest.as_ref())
-            .is_none_or(|d| d.routes(query_tokens))
+        query_tokens.is_empty()
+            || self
+                .cluster_digest(key)
+                .is_none_or(|d| d.routes(query_tokens))
+    }
+
+    /// Check a relay against the same hashes used to select holders.
+    pub(crate) fn cluster_allows_query(&self, key: &[u8; 32], query: &QueryHashes) -> bool {
+        query.is_empty()
+            || self
+                .cluster_digest(key)
+                .is_none_or(|d| query.routing_score(d).is_some())
+    }
+
+    /// The relay's advertised cluster filter, if available.
+    fn cluster_digest(&self, key: &[u8; 32]) -> Option<&IndexDigest> {
+        self.entries.get(key)?.cluster_digest.as_ref()
     }
 
     /// Verified, live, non-spam entries with every capability in `required`, minus `exclude`.
@@ -531,15 +541,30 @@ impl Directory {
         exclude: &HashSet<[u8; 32]>,
         now_ms: u64,
     ) -> Vec<[u8; 32]> {
-        let tokens = tokenize(keywords);
-        if limit == 0 || tokens.is_empty() {
+        self.holders_for_query(
+            &QueryHashes::new(&tokenize(keywords)),
+            limit,
+            exclude,
+            now_ms,
+        )
+    }
+
+    /// Rank eligible holders using one hit count per digest.
+    pub(crate) fn holders_for_query(
+        &self,
+        query: &QueryHashes,
+        limit: usize,
+        exclude: &HashSet<[u8; 32]>,
+        now_ms: u64,
+    ) -> Vec<[u8; 32]> {
+        if limit == 0 || query.is_empty() {
             return Vec::new();
         }
         let mut matched: Vec<(&PeerEntry, usize)> = self
             .eligible(exclude, caps::NONE, now_ms)
             .filter_map(|e| {
                 let d = e.index_digest.as_ref()?;
-                d.routes(&tokens).then(|| (e, d.match_count(&tokens)))
+                Some((e, query.routing_score(d)?))
             })
             .collect();
         matched.sort_by(|(a, sa), (b, sb)| {

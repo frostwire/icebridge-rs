@@ -165,6 +165,37 @@ fn hash(token: &str, salt: u8) -> u64 {
     u64::from_be_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
 }
 
+/// Full hashes of each query token. Only the shift depends on the peer's filter size.
+pub(crate) struct QueryHashes(Vec<[u64; HASHES as usize]>);
+
+impl QueryHashes {
+    /// Hash exact tokens once for all holder and cluster digests.
+    pub(crate) fn new<S: AsRef<str>>(tokens: &[S]) -> Self {
+        Self(
+            tokens
+                .iter()
+                .map(|token| std::array::from_fn(|salt| hash(token.as_ref(), salt as u8)))
+                .collect(),
+        )
+    }
+
+    /// An empty query selects no holders but permits every relay.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Return the hit count only if the digest routes the query. For tokens from
+    /// [`tokenize`], each token normalizes to itself, so this also gives the ranking.
+    pub(crate) fn routing_score(&self, digest: &IndexDigest) -> Option<usize> {
+        let hits = self
+            .0
+            .iter()
+            .filter(|word| digest.contains_hashes(word.iter().copied()))
+            .count();
+        (hits >= required_hits(self.0.len())).then_some(hits)
+    }
+}
+
 /// The right shift that maps a 64-bit hash into `len` bytes of filter.
 fn shift_for(len: usize) -> u32 {
     64 - (len as u64 * 8).trailing_zeros()
@@ -293,14 +324,7 @@ impl IndexDigest {
     /// ```
     #[must_use]
     pub fn routes<S: AsRef<str>>(&self, query_tokens: &[S]) -> bool {
-        if query_tokens.is_empty() {
-            return false;
-        }
-        let hits = query_tokens
-            .iter()
-            .filter(|t| self.might_contain_exact(t.as_ref()))
-            .count();
-        hits >= required_hits(query_tokens.len())
+        QueryHashes::new(query_tokens).routing_score(self).is_some()
     }
 
     /// The announced frame: the version byte then the bits.
@@ -384,8 +408,13 @@ impl IndexDigest {
 
     /// Whether the exact token's four bits are all set.
     fn might_contain_exact(&self, token: &str) -> bool {
+        self.contains_hashes((0..HASHES).map(|i| hash(token, i)))
+    }
+
+    /// Check the positions of one word in this filter.
+    fn contains_hashes(&self, mut hashes: impl Iterator<Item = u64>) -> bool {
         let shift = shift_for(self.bits.len());
-        (0..HASHES).all(|i| bit_set(&self.bits, hash(token, i) >> shift))
+        hashes.all(|h| bit_set(&self.bits, h >> shift))
     }
 }
 
