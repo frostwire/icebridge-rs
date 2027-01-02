@@ -1,5 +1,7 @@
 0.0.6 (unreleased)
 
+  - Peers can no longer use one request to predict the next search, catalog
+    or torrent request ID and send unsolicited results.
   - A client that waits for results sleeps until they arrive or the wait
     ends. It used to look for them every 5 ms.
   - If the relay cannot read a seed file, it now names the file and explains why.

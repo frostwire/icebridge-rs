@@ -31,6 +31,7 @@ use super::{within_skew, MAX_TIMESTAMP_SKEW_SEC};
 use crate::identity::Identity;
 use crate::limiter::RateLimiter;
 use crate::wire::{mesh, node_meta};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Largest request payload a node looks at.
@@ -303,6 +304,10 @@ pub struct Service<I: LocalIndex> {
     directory: Directory,
     /// Random numbers for sampling forward targets (a xorshift state).
     rng: u64,
+    /// The full startup seed, independent of changes to the sampling state.
+    nonce_seed: u64,
+    /// Shared by searches, catalog browses and metadata fetches.
+    nonce_counter: u64,
     /// Searches answered or forwarded recently, by `requester:nonce`.
     replay: HashMap<Vec<u8>, Admitted>,
     /// Browse and metadata requests admitted recently.
@@ -369,7 +374,9 @@ pub fn clamp_remaining_ttl(hops_so_far: i32, requested: i32) -> i32 {
 }
 
 impl<I: LocalIndex> Service<I> {
-    /// A service for `identity` sharing `index`. `seed` seeds the sampling of forward targets.
+    /// A service for `identity` sharing `index`.
+    /// Supply a fresh cryptographically random `seed` on every start. Reusing it with
+    /// the same identity repeats the request nonces. It also seeds forward-target sampling.
     ///
     /// ```
     /// use icebridge::app::service::{LocalIndex, LocalTorrent, Service, ServiceConfig};
@@ -392,6 +399,8 @@ impl<I: LocalIndex> Service<I> {
             directory,
             config,
             rng: seed | 1,
+            nonce_seed: seed,
+            nonce_counter: 0,
             replay: HashMap::new(),
             admitted: HashMap::new(),
             per_requester: RateLimiter::new(30.0, 0.5, 4096, 600_000),
@@ -533,7 +542,7 @@ impl<I: LocalIndex> Service<I> {
         self.event_ready.notify_one();
     }
 
-    /// The next random number (xorshift64*).
+    /// Use xorshift64* only for sampling forward targets.
     fn next_random(&mut self) -> u64 {
         let mut x = self.rng;
         x ^= x >> 12;
@@ -1184,13 +1193,17 @@ impl<I: LocalIndex> Service<I> {
         Some(id)
     }
 
-    /// Thirty-two random bytes for a search nonce.
+    /// Bind each request nonce to the secret identity seed and this service run.
     fn random_nonce(&mut self) -> [u8; 32] {
-        let mut nonce = [0u8; 32];
-        for chunk in nonce.chunks_mut(8) {
-            chunk.copy_from_slice(&self.next_random().to_be_bytes());
-        }
-        nonce
+        let counter = self.nonce_counter;
+        self.nonce_counter = counter.wrapping_add(1);
+        Sha256::new()
+            .chain_update(b"icebridge/app/nonce/v1")
+            .chain_update(self.identity.seed())
+            .chain_update(self.nonce_seed.to_be_bytes())
+            .chain_update(counter.to_be_bytes())
+            .finalize()
+            .into()
     }
 
     /// Ask `target` for its catalog. The answer arrives as [`Event::Catalog`] once every page has
@@ -1211,10 +1224,7 @@ impl<I: LocalIndex> Service<I> {
     /// assert_eq!(s.take_outbound().len(), 1);
     /// ```
     pub fn browse(&mut self, target: &[u8; 32], now_ms: u64, wall_sec: i64, timeout_ms: u64) {
-        let mut nonce = vec![0u8; 32];
-        for chunk in nonce.chunks_mut(8) {
-            chunk.copy_from_slice(&self.next_random().to_be_bytes());
-        }
+        let nonce = self.random_nonce().to_vec();
         let request = BrowseRequest::sign(&self.identity, target, nonce.clone(), wall_sec);
         self.send_request(*target, mesh::CATALOG, request.to_json().as_bytes());
         let entry = self.browses.entry(*target).or_insert(PendingBrowse {
@@ -1253,10 +1263,7 @@ impl<I: LocalIndex> Service<I> {
         wall_sec: i64,
         timeout_ms: u64,
     ) {
-        let mut nonce = vec![0u8; 32];
-        for chunk in nonce.chunks_mut(8) {
-            chunk.copy_from_slice(&self.next_random().to_be_bytes());
-        }
+        let nonce = self.random_nonce().to_vec();
         let fetch = self
             .fetches
             .entry((*holder, *info_hash))

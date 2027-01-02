@@ -921,6 +921,78 @@ fn key(n: u8) -> Identity {
 }
 
 #[test]
+fn test_request_nonces_share_one_counter() {
+    let target = *key(2).public();
+    let after_search = || {
+        let mut client = service(1, Index::default(), config());
+        search_nonces(&mut client, &[target]);
+        client
+    };
+    let second = search_nonces(&mut after_search(), &[target]).0;
+    // SHA-256 of the label, identity seed [1; 32], startup seed 1 and counter 1.
+    assert_eq!(
+        second.as_slice(),
+        common::vectors::unhex("caf845433cace43e4b680c7cb0518d2c610e448d43d585ce6b1c3b8c37abdf0c")
+    );
+    let mut browser = after_search();
+    browser.browse(&target, NOW_MS, WALL, 10_000);
+    let out = browser.take_outbound();
+    let view = mesh::MeshView::decode(&out[0].payload).unwrap();
+    assert_eq!(
+        BrowseRequest::from_json(view.payload()).unwrap().nonce,
+        second
+    );
+    assert_ne!(search_nonces(&mut browser, &[target]).0, second);
+
+    let mut fetcher = after_search();
+    fetcher.fetch_metadata(&target, &[3; 20], NOW_MS, WALL, 10_000);
+    let out = fetcher.take_outbound();
+    let view = mesh::MeshView::decode(&out[0].payload).unwrap();
+    assert_eq!(
+        MetadataRequest::from_json(view.payload()).unwrap().nonce,
+        second
+    );
+    assert_ne!(search_nonces(&mut fetcher, &[target]).0, second);
+}
+
+#[test]
+fn test_nonce_uses_the_full_startup_seed() {
+    let first = |seed| {
+        let mut client = Service::new(key(1), Index::default(), config(), seed);
+        search_nonces(&mut client, &[*key(2).public()]).0
+    };
+    assert_ne!(
+        first(2),
+        first(3),
+        "startup seeds must give distinct nonces"
+    );
+}
+
+#[test]
+fn test_nonce_from_another_identity_cannot_authorize_results() {
+    let mut client = service(1, Index::default(), config());
+    let mut other = Service::new(key(4), Index::default(), config(), 1);
+    let holder = key(2);
+    let target = *key(3).public();
+    for service in [&mut client, &mut other] {
+        search_nonces(service, &[*holder.public()]);
+    }
+    search_nonces(&mut client, &[target]);
+    let nonce = search_nonces(&mut other, &[target]).0;
+    let answer = chunk(
+        &holder,
+        nonce,
+        vec![result_row(*holder.public(), 0)],
+        0,
+        true,
+    );
+    assert!(
+        responders(&mut client, *holder.public(), &answer).is_empty(),
+        "accepted results for another identity's nonce"
+    );
+}
+
+#[test]
 fn test_each_search_target_is_asked_with_its_own_nonce_and_results_carry_the_search_id() {
     let mut client = service(1, Index::default(), config());
     let (a, b) = (key(2), key(3));
