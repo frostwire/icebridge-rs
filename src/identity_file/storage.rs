@@ -1,5 +1,5 @@
 //! Private file publication for standalone seeds and desktop identities.
-use crate::{app::hex, identity::Identity, identity_file::IdentityFile, miner::mine};
+use crate::{hex, identity::Identity, identity_file::IdentityFile, miner::mine};
 use std::io::Error;
 use std::{
     io::{Read, Write},
@@ -66,7 +66,7 @@ fn publish(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let tmp = parent.join(format!(
         ".{name}.{}.{}.tmp",
         std::process::id(),
-        hex(&nonce)
+        hex::encode(&nonce)
     ));
 
     let mut file = open_new_secret(&tmp)?;
@@ -110,8 +110,59 @@ fn publish(path: &Path, content: &[u8]) -> std::io::Result<()> {
 pub fn mine_seed_file(path: &Path, bits: u32) -> std::io::Result<Identity> {
     preflight_seed_path(path)?;
     let seed = fresh_seed(bits)?;
-    publish(path, format!("{}\n", hex(&seed)).as_bytes())
+    publish(path, format!("{}\n", hex::encode(&seed)).as_bytes())
         .map_err(|e| Error::other(format!("cannot write {}: {e}", path.display())))?;
+    Ok(Identity::from_seed(&seed))
+}
+
+/// Read the standalone signing seed written by [`mine_seed_file`].
+/// Accepts 64 hex digits in either case with optional surrounding whitespace.
+///
+/// # Errors
+/// Propagates file errors and returns [`std::io::ErrorKind::InvalidData`] for malformed
+/// input or files larger than 4 KiB, including whitespace.
+///
+/// ```
+/// use icebridge::identity_file::{mine_seed_file, read_seed_file};
+/// let path = std::env::temp_dir().join(format!("example-{}.seed", std::process::id()));
+/// let mined = mine_seed_file(&path, 0)?;
+/// let loaded = read_seed_file(&path)?;
+/// std::fs::remove_file(path)?;
+/// assert_eq!(loaded.public(), mined.public());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn read_seed_file(path: &Path) -> std::io::Result<Identity> {
+    read_seed(std::fs::File::open(path)?)
+}
+
+/// Read a standalone signing seed from a stream in the format of [`read_seed_file`].
+/// Reads at most 4097 bytes to detect oversized input.
+///
+/// # Errors
+/// Propagates read errors and returns [`std::io::ErrorKind::InvalidData`] for malformed
+/// input or more than 4 KiB including whitespace.
+///
+/// ```
+/// use icebridge::identity_file::read_seed;
+/// let seed = "ab".repeat(32);
+/// assert!(read_seed(seed.as_bytes()).is_ok());
+/// ```
+pub fn read_seed(reader: impl Read) -> std::io::Result<Identity> {
+    /// Maximum seed file size in bytes, including whitespace.
+    const LIMIT: usize = 4096;
+    // Read one extra byte so a valid prefix cannot hide an oversized file.
+    let mut bytes = Vec::new();
+    reader.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    let seed = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|s| s.len() <= LIMIT)
+        .and_then(|s| hex::decode(s.trim()))
+        .ok_or_else(|| {
+            Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected 64 hex digits in a seed file of at most 4 KiB",
+            )
+        })?;
     Ok(Identity::from_seed(&seed))
 }
 

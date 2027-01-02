@@ -11,10 +11,10 @@
 //! waits until every one is acknowledged, and prints one line:
 //! `LOAD messages=N bytes=B seconds=S msgs_per_sec=R`.
 
-use icebridge::identity::Identity;
 use icebridge::node::Config;
 use icebridge::registry::{PeerRecord, Role};
 use icebridge::runtime::{spawn, App};
+use icebridge::{hex, identity_file::read_seed_file};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -36,30 +36,16 @@ fn flag(args: &[String], name: &str) -> Option<String> {
         .cloned()
 }
 
-/// Decode hex of an exact length.
-fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
-    let s = s.trim();
-    if s.len() != 2 * N {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
-}
-
 /// Run the load; `Ok(true)` when every message was acknowledged.
 fn run(args: &[String]) -> Result<bool, String> {
-    let seed = flag(args, "--seed")
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| unhex::<32>(&t))
-        .ok_or("--seed FILE (64 hex characters) is required")?;
+    let path = flag(args, "--seed").ok_or("--seed FILE (64 hex characters) is required")?;
+    let identity =
+        read_seed_file(path.as_ref()).map_err(|e| format!("cannot read seed {path}: {e}"))?;
     let target = flag(args, "--target")
         .and_then(|v| v.parse::<SocketAddr>().ok())
         .ok_or("--target ADDR is required")?;
     let target_pub = flag(args, "--target-pub")
-        .and_then(|v| unhex::<32>(&v))
+        .and_then(|v| hex::decode::<32>(v.trim()))
         .ok_or("--target-pub HEX (64 hex characters) is required")?;
     let number = |name: &str, default: f64| {
         flag(args, name)
@@ -79,7 +65,7 @@ fn run(args: &[String]) -> Result<bool, String> {
         ..Config::default()
     };
     let bind: SocketAddr = ([127, 0, 0, 1], 0).into();
-    let h = spawn(Identity::from_seed(&seed), cfg, bind, Quiet).map_err(|e| e.to_string())?;
+    let h = spawn(identity, cfg, bind, Quiet).map_err(|e| e.to_string())?;
     let rec = PeerRecord::new(
         target_pub,
         target.ip().to_string(),

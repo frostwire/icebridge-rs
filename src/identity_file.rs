@@ -17,7 +17,7 @@
 //! ```
 
 mod storage;
-pub use storage::{load_identity, mine_seed_file, read_identity};
+pub use storage::{load_identity, mine_seed_file, read_identity, read_seed, read_seed_file};
 
 use crate::identity::Identity;
 use curve25519_dalek::montgomery::MontgomeryPoint;

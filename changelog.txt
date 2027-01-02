@@ -1,5 +1,7 @@
 0.0.6 (unreleased)
 
+  - If the relay cannot read a seed file, it now names the file and explains why.
+    Invalid seeds are rejected without printing the key.
   - Android apps can start and stop a relay in their own process and reuse
     its ports immediately.
   - When the peer directory fills up, it drops the least recently active

@@ -246,7 +246,7 @@ impl Tokens {
         }
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let token = crate::hex::encode(&bytes);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

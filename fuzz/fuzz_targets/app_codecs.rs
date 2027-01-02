@@ -36,7 +36,19 @@ fuzz_target!(|data: &[u8]| {
     let _ = decode_and_verify_page(data, &[vec![0; 32]], &[7; 32]);
     let _ = IndexDigest::from_bytes(data);
     let _ = json::parse(data);
+    let mut input = data;
+    match icebridge::identity_file::read_seed(&mut input) {
+        Ok(_) => {
+            assert!(data.len() <= 4096);
+            assert!(std::str::from_utf8(data).is_ok());
+        }
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::InvalidData),
+    }
+    assert!(data.len() - input.len() <= 4097);
     if let Ok(text) = std::str::from_utf8(data) {
+        if let Some(seed) = icebridge::hex::decode::<32>(text) {
+            assert_eq!(icebridge::hex::encode(&seed), text.to_ascii_lowercase());
+        }
         let _ = tokenize(text);
         let _ = b64::decode(text);
     }

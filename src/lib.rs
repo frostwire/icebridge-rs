@@ -33,6 +33,7 @@ pub mod dht;
 #[cfg(feature = "dht")]
 pub mod discovery;
 pub mod embedded;
+pub mod hex;
 pub mod host;
 pub mod hostcache;
 pub mod identity;

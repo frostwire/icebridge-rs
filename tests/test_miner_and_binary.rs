@@ -82,10 +82,7 @@ fn test_binary_mines_an_identity_and_runs_a_node_until_stdin_closes() {
         Quiet,
     )
     .expect("spawn sender");
-    let mut key = [0u8; 32];
-    for (i, b) in key.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&public_hex[2 * i..2 * i + 2], 16).expect("hex");
-    }
+    let key = icebridge::hex::decode(&public_hex).expect("hex");
     let port: u16 = parts[2].parse().expect("port");
     assert!(sender.register(PeerRecord::new(
         key,
@@ -159,28 +156,117 @@ fn test_binary_rejects_bad_usage_with_status_two() {
         vec!["bogus"],
         vec!["mine"],
         vec!["run"],
-        vec!["run", "--seed", "/nonexistent"],
+        vec!["run", "--seed"],
     ] {
-        let status = Command::new(BIN)
-            .args(&args)
-            .stderr(Stdio::null())
-            .status()
-            .expect("run");
-        assert_eq!(status.code(), Some(2), "{args:?}");
+        let out = Command::new(BIN).args(&args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("usage:"),
+            "{args:?}"
+        );
     }
-    // A seed file that is not 64 hex characters is also a usage error.
-    let dir = std::env::temp_dir().join(format!("icebridge-bad-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
-    let bad = dir.join("bad.seed");
-    std::fs::write(&bad, "not hex").expect("write");
-    let status = Command::new(BIN)
-        .args(["run", "--seed"])
-        .arg(&bad)
-        .stderr(Stdio::null())
-        .status()
-        .expect("run");
-    assert_eq!(status.code(), Some(2));
-    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The standalone reader accepts mined seeds and ignores case and surrounding whitespace.
+#[test]
+fn seed_file_round_trip() {
+    use icebridge::identity_file::{mine_seed_file, read_seed_file};
+    let path = std::env::temp_dir().join(format!("round-trip-{}.seed", std::process::id()));
+    let mined = mine_seed_file(&path, 0).expect("mine");
+    assert_eq!(
+        read_seed_file(&path).expect("read").public(),
+        mined.public()
+    );
+    std::fs::remove_file(&path).expect("cleanup");
+    let mut padded = format!(" \t{}\r\n", "aB".repeat(32));
+    padded.push_str(&" ".repeat(4096 - padded.len()));
+    write_seed_fixture(&path, &padded).expect("write");
+    assert_eq!(
+        read_seed_file(&path).expect("read").public(),
+        Identity::from_seed(&[0xab; 32]).public()
+    );
+    std::fs::remove_file(&path).expect("cleanup");
+    for data in [
+        b"private text".to_vec(),
+        vec![0xff; 64],
+        format!("{padded} ").into_bytes(),
+    ] {
+        write_seed_fixture(&path, &data).expect("write");
+        let error = read_seed_file(&path).err().expect("invalid seed");
+        std::fs::remove_file(&path).expect("cleanup");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!error.to_string().contains("private text"));
+    }
+}
+
+fn run_seed(path: &std::path::Path) -> std::process::Output {
+    Command::new(BIN)
+        .args([
+            "run",
+            "--difficulty",
+            "0",
+            "--bind",
+            "127.0.0.1:0",
+            "--no-dht",
+            "--seed",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run")
+}
+
+/// Operators need the path and the OS reason to fix a missing seed.
+#[test]
+fn missing_seed_reports_path_and_reason() {
+    let path = std::env::temp_dir().join(format!("missing-{}.seed", std::process::id()));
+    let reason = std::fs::File::open(&path).unwrap_err().to_string();
+    let out = run_seed(&path);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(path.to_string_lossy().as_ref()) && err.contains(&reason),
+        "{err}"
+    );
+}
+
+fn write_seed_fixture(path: &std::path::Path, input: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::File::create_new(path)?.write_all(input.as_ref())
+}
+
+/// A plus sign is not a hex digit. Never echo a malformed private key.
+#[test]
+fn invalid_seed_reports_format_without_starting() {
+    let path = std::env::temp_dir().join(format!("invalid-{}.seed", std::process::id()));
+    for input in ["+f".repeat(32), "not hex".into()] {
+        write_seed_fixture(&path, &input).expect("write");
+        let out = run_seed(&path);
+        std::fs::remove_file(&path).expect("cleanup");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("READY"));
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains(&input));
+        assert!(err.contains(path.to_string_lossy().as_ref()) && err.contains("64 hex digits"));
+    }
+}
+
+/// The first pair ends inside a two-byte character.
+#[test]
+fn load_rejects_non_ascii_seed_without_panicking() {
+    let path = std::env::temp_dir().join(format!("load-{}.seed", std::process::id()));
+    let input = format!("0é{}", "0".repeat(61));
+    write_seed_fixture(&path, &input).expect("write");
+    let out = Command::new(LOAD)
+        .arg("--seed")
+        .arg(&path)
+        .output()
+        .expect("load");
+    std::fs::remove_file(&path).expect("cleanup");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(!err.contains("panicked") && !err.contains(&input));
+    assert!(err.contains("64 hex digits"));
 }
 
 #[test]
@@ -281,19 +367,21 @@ fn test_load_generator_rejects_bad_usage() {
         .status()
         .expect("run");
     assert_eq!(status.code(), Some(2));
-    let status = Command::new(LOAD)
-        .args([
-            "--seed",
-            &fixture("rust-peer-b"),
-            "--target",
-            "127.0.0.1:9",
-            "--target-pub",
-            "zz",
-        ])
-        .stderr(Stdio::null())
-        .status()
-        .expect("run");
-    assert_eq!(status.code(), Some(2));
+    for key in ["zz", &format!("0é{}", "0".repeat(61))] {
+        let status = Command::new(LOAD)
+            .args([
+                "--seed",
+                &fixture("rust-peer-b"),
+                "--target",
+                "127.0.0.1:9",
+                "--target-pub",
+                key,
+            ])
+            .stderr(Stdio::null())
+            .status()
+            .expect("run");
+        assert_eq!(status.code(), Some(2));
+    }
 }
 
 #[test]

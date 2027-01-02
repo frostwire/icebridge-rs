@@ -11,6 +11,7 @@
 //! * [`digest`]: keyword fingerprints that route searches to likely holders (`INDEX_DIGEST`,
 //!   `CLUSTER_DIGEST`).
 
+use crate::hex::{decode as unhex, encode as hex};
 use crate::json::Value;
 
 pub mod catalog;
@@ -51,23 +52,6 @@ pub(crate) fn i32_field(v: &Value, key: &str) -> Option<i32> {
 /// Encode bytes as base64 for a JSON member.
 pub(crate) fn b64_value(data: &[u8]) -> Value {
     Value::Str(crate::b64::encode(data))
-}
-
-/// Lowercase hex.
-pub(crate) fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Decode lowercase or uppercase hex of exactly `N` bytes.
-pub(crate) fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
-    if text.len() != 2 * N || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
 }
 
 /// Length of `s` in UTF-16 code units, which is what Java's `String.length()` counts.

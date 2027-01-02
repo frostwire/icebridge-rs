@@ -39,8 +39,7 @@ use icebridge::control::queue::InboundQueue;
 use icebridge::control::runtime_backend::{QueueApp, RuntimeBackend};
 use icebridge::control::tokens::Tokens;
 use icebridge::control::Api;
-use icebridge::identity::Identity;
-
+use icebridge::hex::encode as hex;
 use icebridge::node::{AckPolicy, Config};
 use icebridge::runtime::{spawn, App};
 use std::io::Read;
@@ -50,24 +49,6 @@ use std::sync::Arc;
 
 /// How to support development. On stderr only, since programs read stdout.
 const SUPPORT: &str = "Support development: https://www.frostwire.com/give";
-
-/// Hex-encode bytes.
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// Decode a 64-character hex seed.
-fn unhex_seed(s: &str) -> Option<[u8; 32]> {
-    let s = s.trim();
-    if s.len() != 64 || !s.is_ascii() {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(out)
-}
 
 /// Applications sharing the relay socket.
 struct RelayApp {
@@ -144,6 +125,8 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 enum Failure {
     /// Bad command line: exit status 2.
     Usage(&'static str),
+    /// A supplied seed file could not be used. Exit status 2.
+    Seed(String),
     /// The work failed: exit status 1.
     Runtime(String),
 }
@@ -177,11 +160,8 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
         flag_value(args, "--seed", USAGE)?,
         flag_value(args, "--identity-file", USAGE)?,
     ) {
-        (Some(path), None) => std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| unhex_seed(&t))
-            .map(|seed| Identity::from_seed(&seed))
-            .ok_or(Failure::Usage(USAGE))?,
+        (Some(path), None) => icebridge::identity_file::read_seed_file(path.as_ref())
+            .map_err(|e| Failure::Seed(format!("cannot read seed {path}: {e}")))?,
         (None, Some(path)) => icebridge::identity_file::read_identity(path.as_ref())
             .map_err(|e| Failure::Runtime(format!("cannot load identity: {e}")))?
             .ok_or_else(|| Failure::Runtime("empty identity file".into()))?,
@@ -324,6 +304,10 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Usage(text)) => {
             eprintln!("{text}\n\n{SUPPORT}");
+            ExitCode::from(2)
+        }
+        Err(Failure::Seed(why)) => {
+            eprintln!("{why}");
             ExitCode::from(2)
         }
         Err(Failure::Runtime(why)) => {

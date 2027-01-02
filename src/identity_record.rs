@@ -184,7 +184,7 @@ impl IdentityRecord {
             ),
             ("first_seen".into(), Bv::Int(self.first_seen)),
             ("last_seen".into(), Bv::Int(self.last_seen)),
-            ("node_id".into(), text(super::app::hex(&self.node_id))),
+            ("node_id".into(), text(crate::hex::encode(&self.node_id))),
             ("utp_port".into(), Bv::Int(i64::from(self.utp_port))),
             ("v".into(), Bv::Int(i64::from(self.wire_version))),
             (
@@ -297,7 +297,7 @@ impl IdentityRecord {
             String::new()
         };
         let record = Self {
-            node_id: super::app::unhex::<20>(&string("node_id")?)?,
+            node_id: crate::hex::decode::<20>(&string("node_id")?)?,
             ed25519_pub: crate::b64::decode(&string("ed25519_pub")?)?
                 .try_into()
                 .ok()?,
