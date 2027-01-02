@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -114,6 +115,29 @@ class DocExamples(unittest.TestCase):
     def test_methods_enums_traits_and_aliases_are_checked(self):
         found = self.scan("impl X {\n    pub fn m(&self) {}\n}\npub enum E {}\npub trait T {}\npub type A = u8;\n")
         self.assertEqual(["m", "E", "T", "A"], [name for _, _, name in found])
+
+
+class DependencyAudit(unittest.TestCase):
+    """A workspace that nobody audits or updates goes stale without a word."""
+
+    @classmethod
+    def setUpClass(cls):
+        locks = subprocess.run(["git", "ls-files", "Cargo.lock", "**/Cargo.lock"], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout.split()
+        cls.workspaces = [Path(lock).parent.as_posix() for lock in locks]
+
+    def test_make_deny_checks_every_workspace(self):
+        commands = subprocess.run(["make", "-n", "deny"], cwd=ROOT, capture_output=True,
+                                  text=True, check=True).stdout.splitlines()
+        checked = {Path(found.group(1)).parent.as_posix() if found else "."
+                   for found in (re.search(r"--manifest-path (\S+)", line)
+                                 for line in commands if line.startswith("cargo deny"))}
+        self.assertEqual(set(self.workspaces), checked)
+
+    def test_dependabot_updates_every_workspace(self):
+        config = (ROOT / ".github/dependabot.yml").read_text()
+        updated = re.findall(r"package-ecosystem: cargo\n\s+directory: /(\S*)", config)
+        self.assertEqual(set(self.workspaces), {directory or "." for directory in updated})
 
 
 class BenchCompare(unittest.TestCase):

@@ -18,8 +18,9 @@ gates: ## The commit gates (tools/gates.sh: fmt, clippy, tests, deny, docs, cove
 
 # libfuzzer-sys also requires NCSA and never ships, so skip fuzz license checks
 # without widening the license allowlist for the root workspace.
-deny: ## Audit the root workspace and check fuzz advisories and sources
+deny: ## Audit the library and the Android one, and check fuzz advisories and sources
 	cargo deny --locked check
+	cargo deny --manifest-path jni/Cargo.toml --locked check
 	cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories sources
 
 msrv: ## Type-check with the oldest Rust that Cargo.toml promises (needs that toolchain)

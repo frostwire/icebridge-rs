@@ -1,5 +1,5 @@
-# Local gates and CI run `make deny`. The root workspace uses the full policy.
-# The fuzz workspace uses only the advisory and source checks.
+# Local gates and CI run `make deny`. The root and jni workspaces ship, so they
+# use the full policy. The fuzz workspace uses only the advisory and source checks.
 
 [graph]
 # Check every platform and every feature: a dependency that only builds on
@@ -37,6 +37,8 @@ confidence-threshold = 0.9
 # job log without blocking; `multiple-versions = "deny"` once the list is short.
 multiple-versions = "warn"
 wildcards = "deny"
+# The unpublished jni crate names the library by its path, without a version.
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]

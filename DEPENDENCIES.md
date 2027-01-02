@@ -63,9 +63,10 @@ success immediately. File alignment affects these deltas. See the
 
 ## Policy
 
-`make deny` checks both workspaces for RustSec advisories and unknown sources.
-It fails if either lockfile needs updating. The root workspace also gets the
-license, ban and duplicate checks in `deny.toml`.
+`make deny` checks every workspace for RustSec advisories and unknown sources.
+It fails if a lockfile needs updating. The root and `jni` workspaces, which ship,
+also get the license, ban and duplicate checks in `deny.toml`. A test fails when a
+new workspace is missing from `make deny` or Dependabot.
 
 CI runs the audit on pushes to master, pull requests and a daily schedule.
 Dependabot opens weekly update pull requests (`.github/dependabot.yml`).

@@ -1,7 +1,7 @@
 name: Audit
 
-# Run `make deny` locally to audit both workspaces. The daily run catches
-# new advisories even when neither lockfile changes.
+# Run `make deny` locally to audit every workspace. The daily run catches
+# new advisories even when no lockfile changes.
 on:
   push:
     branches: [master]
