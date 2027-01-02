@@ -136,8 +136,9 @@ class DependencyAudit(unittest.TestCase):
 
     def test_dependabot_updates_every_workspace(self):
         config = (ROOT / ".github/dependabot.yml").read_text()
-        updated = re.findall(r"package-ecosystem: cargo\n\s+directory: /(\S*)", config)
-        self.assertEqual(set(self.workspaces), {directory or "." for directory in updated})
+        cargo = config.split("package-ecosystem: cargo", 1)[1].split("package-ecosystem:", 1)[0]
+        updated = re.search(r"directories: \[(.*)\]", cargo).group(1).split(", ")
+        self.assertEqual(set(self.workspaces), {path.lstrip("/") or "." for path in updated})
 
 
 class BenchCompare(unittest.TestCase):

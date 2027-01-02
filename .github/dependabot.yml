@@ -4,7 +4,9 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: /
+    # Together: fuzz and jni build the library by its path, so an update of a shared
+    # dependency in one lockfile alone fails the --locked builds of the others.
+    directories: [/, /fuzz, /jni]
     schedule:
       interval: weekly
     # A new minor or major version waits two weeks, so others find its problems
@@ -13,33 +15,13 @@ updates:
       default-days: 3
       semver-minor-days: 14
       semver-major-days: 14
-    # Patch and minor updates arrive as one pull request; majors stay separate
-    # because they are the ones that need reading.
+    # Patch and minor updates arrive as one pull request, and majors as another,
+    # because those are the ones that need reading.
     groups:
       minor-and-patch:
         update-types: [minor, patch]
-  - package-ecosystem: cargo
-    directory: /fuzz
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 3
-      semver-minor-days: 14
-      semver-major-days: 14
-    groups:
-      minor-and-patch:
-        update-types: [minor, patch]
-  - package-ecosystem: cargo
-    directory: /jni
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 3
-      semver-minor-days: 14
-      semver-major-days: 14
-    groups:
-      minor-and-patch:
-        update-types: [minor, patch]
+      major:
+        update-types: [major]
   - package-ecosystem: github-actions
     directory: /
     schedule:
