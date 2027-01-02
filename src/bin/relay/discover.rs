@@ -11,9 +11,11 @@ pub(super) struct Request {
 }
 
 /// Read `--no-dht` and `--bootstrap`.
-pub(super) fn requested(args: &[String]) -> Result<Option<Request>, Failure> {
-    let given = |name| args.iter().any(|a| a == name);
-    match (given("--no-dht"), given("--bootstrap")) {
+pub(super) fn requested(options: &super::cli::Options<'_>) -> Result<Option<Request>, Failure> {
+    match (
+        options.contains_key("--no-dht"),
+        options.contains_key("--bootstrap"),
+    ) {
         (true, true) => Err(Failure::Usage("--bootstrap needs the DHT: drop --no-dht")),
         (true, false) => Ok(None),
         (false, bootstrap) => Ok(Some(Request { bootstrap })),

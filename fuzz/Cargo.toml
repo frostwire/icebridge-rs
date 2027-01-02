@@ -69,3 +69,10 @@ path = "fuzz_targets/service_message.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cli_options"
+path = "fuzz_targets/cli_options.rs"
+test = false
+doc = false
+bench = false

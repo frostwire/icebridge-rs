@@ -2,6 +2,10 @@
 
   - Peers can no longer use one request to predict the next search, catalog
     or torrent request ID and send unsolicited results.
+  - The relay and load generator reject misspelled or repeated options
+    and missing values. A typo in --no-dht now stops the relay before
+    it can announce itself publicly. The load generator checks the target
+    address and public key before reading the seed file.
   - Relays choose where to forward searches faster. In a test with 1,000
     peers, median selection time fell from 183 µs to 8 µs for three words
     and from 14.89 ms to 221 µs for 256 words.

@@ -260,6 +260,7 @@ fn load_rejects_non_ascii_seed_without_panicking() {
     let out = Command::new(LOAD)
         .arg("--seed")
         .arg(&path)
+        .args(["--target", "127.0.0.1:9", "--target-pub", &"00".repeat(32)])
         .output()
         .expect("load");
     std::fs::remove_file(&path).expect("cleanup");
@@ -688,5 +689,107 @@ fn test_relay_guide_flags_appear_in_usage() {
             usage.split(flags).any(|word| word == flag),
             "missing {flag}"
         );
+    }
+}
+
+fn assert_names_option(stderr: &str, expected: &str) {
+    assert!(
+        stderr.split_whitespace().any(|word| word == expected),
+        "{stderr}"
+    );
+}
+
+/// Invalid options must stop startup without echoing potential secrets.
+#[test]
+fn run_rejects_malformed_options() {
+    for extra in [
+        vec!["--nodht"],
+        vec!["--no-dht=true"],
+        vec!["--no-dht=example-value"],
+        vec!["--forward-search"],
+        vec!["--relay-profil"],
+        vec!["example-value"],
+        vec!["--tokens"],
+        vec!["--tokens", "--no-dht"],
+        vec!["--bind", "127.0.0.1:0"],
+        vec!["--no-dht", "--no-dht"],
+    ] {
+        let output = Command::new(BIN)
+            .args([
+                "run",
+                "--seed",
+                &fixture("rust-peer"),
+                "--bind",
+                "127.0.0.1:0",
+            ])
+            .args(&extra)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("READY"));
+        if extra[0].starts_with("--") {
+            assert_names_option(&stderr, extra[0].split('=').next().unwrap());
+        }
+        assert!(!stderr.contains("example-value"));
+    }
+}
+
+/// A misspelled difficulty must not start mining with the default.
+#[test]
+fn mine_rejects_malformed_options() {
+    let path = std::env::temp_dir().join(format!("icebridge-typo-{}.seed", std::process::id()));
+    let output = Command::new(BIN)
+        .args(["mine", "--bit", "4", "--out"])
+        .arg(&path)
+        .output()
+        .expect("mine");
+    assert!(!path.exists());
+    assert_eq!(output.status.code(), Some(2));
+    assert_names_option(&String::from_utf8_lossy(&output.stderr), "--bit");
+}
+
+/// An unreadable seed must not mask missing or malformed target options.
+#[test]
+fn load_validates_target_before_reading_seed() {
+    for (args, expected) in [
+        (vec![], "--target"),
+        (vec!["--target", "bad"], "--target"),
+        (vec!["--target", "127.0.0.1:9"], "--target-pub"),
+        (
+            vec!["--target", "127.0.0.1:9", "--target-pub", "bad"],
+            "--target-pub",
+        ),
+    ] {
+        let output = Command::new(LOAD)
+            .args(["--seed", ""])
+            .args(args)
+            .output()
+            .expect("load");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2));
+        assert_names_option(&stderr, expected);
+    }
+}
+
+/// Invalid numbers and unknown options are diagnosed before looking for a seed.
+#[test]
+fn load_rejects_malformed_options() {
+    for name in [
+        "--messages",
+        "--size",
+        "--difficulty",
+        "--rate",
+        "--mesages",
+    ] {
+        let output = Command::new(LOAD)
+            .args([name, "abc"])
+            .output()
+            .expect("load");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2));
+        assert_names_option(&stderr, name);
+        assert!(!stderr.contains("abc"));
     }
 }

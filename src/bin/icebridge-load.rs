@@ -11,6 +11,8 @@
 //! waits until every one is acknowledged, and prints one line:
 //! `LOAD messages=N bytes=B seconds=S msgs_per_sec=R`.
 
+mod cli;
+
 use icebridge::node::Config;
 use icebridge::registry::{PeerRecord, Role};
 use icebridge::runtime::{spawn, App};
@@ -28,38 +30,53 @@ impl App for Quiet {
     }
 }
 
-/// The value after `--name`.
-fn flag(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
+/// Apply a default only when the option is absent.
+fn number<T: std::str::FromStr>(
+    options: &cli::Options<'_>,
+    name: &str,
+    default: T,
+) -> Result<T, String> {
+    options.get(name).map_or(Ok(default), |v| {
+        v.parse().map_err(|_| format!("invalid number for {name}"))
+    })
 }
 
 /// Run the load; `Ok(true)` when every message was acknowledged.
 fn run(args: &[String]) -> Result<bool, String> {
-    let path = flag(args, "--seed").ok_or("--seed FILE (64 hex characters) is required")?;
-    let identity =
-        read_seed_file(path.as_ref()).map_err(|e| format!("cannot read seed {path}: {e}"))?;
-    let target = flag(args, "--target")
+    let options = cli::read(
+        args,
+        &[
+            "--seed",
+            "--target",
+            "--target-pub",
+            "--messages",
+            "--size",
+            "--difficulty",
+            "--rate",
+        ],
+        &[],
+    )?;
+    let messages = number(&options, "--messages", 10_000u64)?;
+    let size = number(&options, "--size", 100usize)?;
+    let difficulty = number(&options, "--difficulty", 20u32)?;
+    let rate = number(&options, "--rate", 0.0f64)?;
+    if !rate.is_finite() || rate < 0.0 {
+        return Err("--rate needs a finite non-negative number".into());
+    }
+    let path = options
+        .get("--seed")
+        .copied()
+        .ok_or("--seed FILE (64 hex characters) is required")?;
+    let target = options
+        .get("--target")
         .and_then(|v| v.parse::<SocketAddr>().ok())
         .ok_or("--target ADDR is required")?;
-    let target_pub = flag(args, "--target-pub")
+    let target_pub = options
+        .get("--target-pub")
         .and_then(|v| hex::decode::<32>(v.trim()))
         .ok_or("--target-pub HEX (64 hex characters) is required")?;
-    let number = |name: &str, default: f64| {
-        flag(args, name)
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(default)
-    };
-    // Counts arrive as decimal flags; they are small, non-negative integers in practice.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let (messages, size, difficulty) = (
-        number("--messages", 10_000.0) as u64,
-        number("--size", 100.0) as usize,
-        number("--difficulty", 20.0) as u32,
-    );
-    let rate = number("--rate", 0.0);
+    let identity =
+        read_seed_file(path.as_ref()).map_err(|e| format!("cannot read seed {path}: {e}"))?;
     let cfg = Config {
         identity_difficulty: difficulty,
         ..Config::default()

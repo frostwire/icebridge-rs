@@ -24,6 +24,7 @@
 //! is generated, appended and printed as `TOKEN <hex>`. The API binds loopback only unless
 //! `--control-public` says otherwise. `CONTROL <addr>` is printed once it listens.
 
+mod cli;
 #[path = "relay/discover.rs"]
 mod discover;
 #[path = "relay/embedded.rs"]
@@ -100,31 +101,12 @@ impl App for RelayApp {
     }
 }
 
-/// The value after `--name`, distinguishing an absent flag (`Ok(None)`) from a flag given without
-/// a following value (`Err`).
-fn flag_value(args: &[String], name: &str, usage: &'static str) -> Result<Option<String>, Failure> {
-    match args.iter().position(|a| a == name) {
-        None => Ok(None),
-        Some(i) => args
-            .get(i + 1)
-            .cloned()
-            .map(Some)
-            .ok_or(Failure::Usage(usage)),
-    }
-}
-
-/// The value after `--name`.
-fn flag(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
-}
-
 /// Why the program stops.
 enum Failure {
     /// Bad command line: exit status 2.
     Usage(&'static str),
+    /// A malformed option, reported without its value.
+    Option(String),
     /// A supplied seed file could not be used. Exit status 2.
     Seed(String),
     /// The work failed: exit status 1.
@@ -133,18 +115,14 @@ enum Failure {
 
 /// `mine --bits N --out FILE`: mine an identity and write its seed.
 fn mine_command(args: &[String]) -> Result<(), Failure> {
-    let bits: u32 = match flag_value(args, "--bits", "--bits needs a non-negative integer")? {
+    let options = cli::read(args, &["--bits", "--out"], &[]).map_err(Failure::Option)?;
+    let bits: u32 = match options.get("--bits") {
         None => 20,
         Some(v) => v
             .parse()
             .map_err(|_| Failure::Usage("--bits needs a non-negative integer"))?,
     };
-    let out = flag_value(
-        args,
-        "--out",
-        "usage: icebridge-relay mine --bits N --out FILE",
-    )?
-    .ok_or(Failure::Usage(
+    let out = options.get("--out").copied().ok_or(Failure::Usage(
         "usage: icebridge-relay mine --bits N --out FILE",
     ))?;
     let identity = icebridge::identity_file::mine_seed_file(out.as_ref(), bits)
@@ -156,9 +134,48 @@ fn mine_command(args: &[String]) -> Result<(), Failure> {
 /// Run a node interactively or as a service.
 fn run_command(args: &[String]) -> Result<(), Failure> {
     const USAGE: &str = "usage: icebridge-relay run (--seed FILE | --identity-file FILE) [--forward-searches] [--bind ADDR] [--difficulty N] [--relay-profile] [--log-messages] [--ignore-stdin] [--no-dht | --bootstrap] [--control ADDR [--tokens FILE] [--control-public]]";
+    let options = cli::read(
+        args,
+        &[
+            "--seed",
+            "--identity-file",
+            "--bind",
+            "--difficulty",
+            "--control",
+            "--tokens",
+        ],
+        &[
+            "--forward-searches",
+            "--relay-profile",
+            "--log-messages",
+            "--ignore-stdin",
+            "--no-dht",
+            "--bootstrap",
+            "--control-public",
+        ],
+    )
+    .map_err(Failure::Option)?;
+    let bind: SocketAddr = match options.get("--bind") {
+        None => ([0, 0, 0, 0], 6889).into(),
+        Some(v) => v
+            .parse()
+            .map_err(|_| Failure::Usage("--bind needs an address like 0.0.0.0:6889"))?,
+    };
+    let difficulty: u32 = match options.get("--difficulty") {
+        None => 20,
+        Some(v) => v
+            .parse()
+            .map_err(|_| Failure::Usage("--difficulty needs a non-negative integer"))?,
+    };
+    let control_addr = options
+        .get("--control")
+        .map(|v| v.parse::<SocketAddr>())
+        .transpose()
+        .map_err(|_| Failure::Usage("--control needs an address like 127.0.0.1:6891"))?;
+    let discovery = discover::requested(&options)?;
     let identity = match (
-        flag_value(args, "--seed", USAGE)?,
-        flag_value(args, "--identity-file", USAGE)?,
+        options.get("--seed").copied(),
+        options.get("--identity-file").copied(),
     ) {
         (Some(path), None) => icebridge::identity_file::read_seed_file(path.as_ref())
             .map_err(|e| Failure::Seed(format!("cannot read seed {path}: {e}")))?,
@@ -167,28 +184,11 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
             .ok_or_else(|| Failure::Runtime("empty identity file".into()))?,
         _ => return Err(Failure::Usage(USAGE)),
     };
-    let bind: SocketAddr =
-        match flag_value(args, "--bind", "--bind needs an address like 0.0.0.0:6889")? {
-            None => ([0, 0, 0, 0], 6889).into(),
-            Some(v) => v
-                .parse()
-                .map_err(|_| Failure::Usage("--bind needs an address like 0.0.0.0:6889"))?,
-        };
-    let difficulty: u32 = match flag_value(
-        args,
-        "--difficulty",
-        "--difficulty needs a non-negative integer",
-    )? {
-        None => 20,
-        Some(v) => v
-            .parse()
-            .map_err(|_| Failure::Usage("--difficulty needs a non-negative integer"))?,
-    };
     let mut cfg = Config {
         identity_difficulty: difficulty,
         ..Config::default()
     };
-    if args.iter().any(|a| a == "--relay-profile") {
+    if options.contains_key("--relay-profile") {
         // A relay that carries traffic: batched cumulative acknowledgements and signature
         // verification, a global packet budget far above the Java node's 2000 per second.
         cfg.ack_policy = AckPolicy::RELAY;
@@ -196,19 +196,10 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
         cfg.packet_rate_global = 500_000.0;
         cfg.max_sessions = 4096;
     }
-    let verbose = args.iter().any(|a| a == "--log-messages");
-    let control_addr = flag_value(
-        args,
-        "--control",
-        "--control needs an address like 127.0.0.1:6891",
-    )?
-    .map(|v| v.parse::<SocketAddr>())
-    .transpose()
-    .map_err(|_| Failure::Usage("--control needs an address like 127.0.0.1:6891"))?;
-    let forward_searches = args.iter().any(|a| a == "--forward-searches");
-    let public = args.iter().any(|a| a == "--control-public");
-    let ignore_stdin = args.iter().any(|a| a == "--ignore-stdin");
-    let discovery = discover::requested(args)?;
+    let verbose = options.contains_key("--log-messages");
+    let forward_searches = options.contains_key("--forward-searches");
+    let public = options.contains_key("--control-public");
+    let ignore_stdin = options.contains_key("--ignore-stdin");
     let queue = Arc::new(InboundQueue::new());
     let control =
         control_addr.map(|_| QueueApp::new(Arc::clone(&queue)).with_identity(*identity.public()));
@@ -236,7 +227,10 @@ fn run_command(args: &[String]) -> Result<(), Failure> {
     let control = match control_addr {
         None => None,
         Some(addr) => {
-            let path = flag(args, "--tokens").unwrap_or_else(|| "icebridge-tokens.txt".into());
+            let path = options
+                .get("--tokens")
+                .copied()
+                .unwrap_or("icebridge-tokens.txt");
             let tokens = Arc::new(Tokens::from_file(path.into()));
             if tokens.is_empty() {
                 let token = tokens
@@ -289,23 +283,27 @@ fn park() -> ! {
     }
 }
 
+/// Report a usage error with the support reminder.
+fn usage_error(message: &str) -> ExitCode {
+    eprintln!("{message}\n\n{SUPPORT}");
+    ExitCode::from(2)
+}
+
 /// Dispatch the command.
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("mine") => mine_command(&args),
+        Some("mine") => mine_command(&args[1..]),
         Some("embedded") => embedded::start(&args[1..]),
-        Some("run") => run_command(&args),
+        Some("run") => run_command(&args[1..]),
         _ => Err(Failure::Usage(
             "usage: icebridge-relay mine|run|embedded ...",
         )),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Failure::Usage(text)) => {
-            eprintln!("{text}\n\n{SUPPORT}");
-            ExitCode::from(2)
-        }
+        Err(Failure::Usage(text)) => usage_error(text),
+        Err(Failure::Option(why)) => usage_error(&why),
         Err(Failure::Seed(why)) => {
             eprintln!("{why}");
             ExitCode::from(2)
